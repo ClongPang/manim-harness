@@ -1,0 +1,666 @@
+[
+  {
+    "id": "mb_001_colliding_blocks_compute_pi",
+    "difficulty": "hard",
+    "category": "physics",
+    "prompt": "Write Manim code to animate the collision of two blocks sliding on a frictionless surface. Block A (mass M) starts at rest. Block B (mass m) approaches from the left with velocity v₀. After elastic collision, count the total number of collisions that occur. The problem's magical property: if m/M = 100, exactly 31 collisions occur (digits of π). Animate:\n1. Block A (mass M) at x = 10, Block B (mass m) at x = 0 moving right\n2. Show velocity vectors above each block\n3. Show collision counter incrementing at each collision\n4. Show velocity updates after each collision (calculated via elastic collision formulas)\n5. Show final state with block B at rest and block A moving away\n6. Display text: '# Collisions = {n}'\n7. Show conservation of kinetic energy equation: ½m₁v₁² + ½m₂v₂² = E\n8. Show conservation of momentum equation: m₁v₁ + m₂v₂ = P\n9. Introduce phase-space coordinate plane (x = √m₁·v₁, y = √m₂·v₂) and show state point tracing an ellipse → circle\n10. Show momentum conservation as a line with slope −√(m₁/m₂) intersecting the energy circle\n11. Show that collision count = number of line-circle bounces before reaching end zone (v₁ ≤ v₂)\n12. Demonstrate multiple mass ratios: 1:1 (3 collisions), 16:1, 100:1 (31), 10000:1 (314), up to 10^10\n13. Show arc-angle argument: each bounce subtends angle 2θ where θ = arctan(√(m₂/m₁))\n14. Show slow-motion replay for high mass ratios",
+    "expected_concepts": [
+      "physics",
+      "numerics",
+      "drift-sensitive",
+      "multi-scene"
+    ],
+    "source": "nabin2004/ManiBench",
+    "source_type": "level_4",
+    "title": "Colliding Blocks Compute π",
+    "pedagogical_intent": "Demonstrate that elastic collisions preserve momentum and energy, leading to a surprising mathematical result (collision counts yield digits of π). The video builds from physical intuition (blocks colliding) through conservation law visualization (equations with live values) to geometric abstraction (phase-space circle with bouncing lines and angle accumulation). The key insight: each collision corresponds to a 2θ arc on a circle, so total collisions ≈ π/θ, and for mass ratio 10^(2n):1, θ ≈ 10^(-n), giving n+1 digits of π.",
+    "required_visual_events": [
+      "[CRITICAL] 3D floor, wall, and two blocks rendered with mass labels",
+      "[CRITICAL] Blocks move and collide with visual/audio feedback (expanding yellow rings at collision point)",
+      "[CRITICAL] Collision counter '# Collisions = N' increments correctly in real-time via updater",
+      "[CRITICAL] Red velocity vectors above each block update magnitude and direction after each collision, with DecimalNumber labels showing numeric values",
+      "Conservation equations displayed: KE (½m₁v₁² + ½m₂v₂² = E) and momentum (m₁v₁ + m₂v₂ = P) with color-coded terms (mass=BLUE, velocity=RED) and live numeric substitution",
+      "[CRITICAL] Phase-space coordinate plane (NumberPlane) introduced with axes x=v₁, y=v₂; state point (red TrueDot+GlowDot) traces collision trajectory; ellipse shows energy conservation",
+      "Phase space rescaled from ellipse to circle via coordinate transform x=√m₁·v₁, y=√m₂·v₂; equation x²+y²=2E displayed; 'Equation for a circle' label",
+      "Momentum conservation rendered as green line with slope −√(m₁/m₂) intersecting energy circle; two intersection points identified",
+      "End zone (v₁ ≤ v₂ region) shown as green-filled polygon with v₁=v₂ boundary line; collisions stop when state enters this zone",
+      "[CRITICAL] Multiple mass ratios demonstrated: 1:1→3, 16:1, 100:1→31, 10⁴:1→314, 10⁶:1→3141, 10⁸:1→31415, 10¹⁰:1→314159",
+      "Slow-motion replay at 100x–10000x slower for high mass ratios, with '100x Slower' label and camera zoom to collision region",
+      "Geometric argument: lines bouncing inside circle with slope −√(m₁/m₂), arc subtension of 2θ per bounce, end zone wedge, θ=arctan(√(m₂/m₁)) derivation",
+      "[CRITICAL] Final collision count displayed confirming digits of π; connection between collision count and π made explicit"
+    ],
+    "coverage_requirements": [
+      "Collision counter visible and updates in real-time",
+      "Velocity labels or vectors shown (red arrows with numeric labels)",
+      "Mathematical annotations: mass values (kg labels on blocks), velocity values (DecimalNumber)",
+      "Conservation equations displayed with color-coded terms (mass=BLUE, velocity=RED)",
+      "Phase-space diagram with energy ellipse/circle and momentum line",
+      "Clear start state (big block at rest, small block approaching) and end state (blocks separated)",
+      "Multiple mass ratios demonstrating digit extraction pattern",
+      "Geometric circle-line argument with arc angles"
+    ],
+    "common_failure_modes": [
+      "Collisions occur but counter doesn't update (missing f_always updater pattern)",
+      "Velocity vectors missing or not updating (updater not bound to state tracker)",
+      "Final count not displayed",
+      "Blocks overlap incorrectly or physics unrealistic (no proper collision detection)",
+      "Phase-space ellipse not shown or not rescaled to circle",
+      "Momentum line slope incorrect (sign error or missing √ on masses)",
+      "Conservation equations present but numeric values don't update live",
+      "Mass ratio progression skipped (only one ratio shown)",
+      "Using manim_imports_ext (3B1B fork) instead of Manim CE imports",
+      "Missing 3D rendering (flat 2D blocks instead of Cube objects)",
+      "Clack/collision feedback animation absent",
+      "End zone condition not visualized",
+      "Arc-angle geometric argument omitted entirely"
+    ],
+    "version_conflict_notes": [
+      "InteractiveScene → Scene (CE has no InteractiveScene)",
+      "manim_imports_ext → from manim import *",
+      "f_always updater pattern → add_updater() with lambda",
+      "self.frame → self.camera.frame (CE camera access)",
+      "frame.reorient() → frame.set_euler_angles() or move_to/shift",
+      "set_floor_plane('xz') → not available in CE",
+      "fix_in_frame() → not available in CE (use always_redraw or manual positioning)",
+      "Cube/VCube → CE Cube (different constructor)",
+      "Square3D → CE Surface or Rectangle",
+      "TrueDot/GlowDot → Dot (CE equivalent)",
+      "make_number_changeable → DecimalNumber with add_updater",
+      "set_backstroke → not available in CE",
+      "self.set_floor_plane → not available in CE",
+      "light_source manipulation → different CE camera API",
+      "field_of_view control → CE ThreeDScene camera config"
+    ]
+  },
+  {
+    "id": "mb_002_gradient_descent_how_neural_networks_learn",
+    "difficulty": "medium",
+    "category": "machine_learning",
+    "prompt": "Create a Manim scene animating gradient descent on a 2D loss landscape. Show:\n1. A parametric surface z = L(w₁, w₂) representing loss as a function of two parameters\n2. A dot starting at a high-loss location\n3. At each step: (a) compute gradient ∇L at the dot's position, (b) move dot in direction of -∇L, (c) update a loss curve showing historical loss values\n4. Animate 5–10 steps of descent with diminishing step size\n5. Show arrows indicating gradient direction\n6. Label axes: 'w₁', 'w₂', 'Loss'",
+    "expected_concepts": [
+      "machine-learning",
+      "calculus",
+      "direct-visualization",
+      "drift-sensitive"
+    ],
+    "source": "nabin2004/ManiBench",
+    "source_type": "level_3",
+    "title": "Gradient Descent, How Neural Networks Learn",
+    "pedagogical_intent": "Show that neural networks learn by iteratively moving in the direction of steepest descent. Emphasize the relationship between gradient, parameter updates, and loss reduction. Demonstrate learning rate decay. The synchronized loss curve is essential to show cause-and-effect: parameter update → loss decreases.",
+    "required_visual_events": [
+      "[CRITICAL] 3D loss surface/landscape visualized as parametric surface z = L(w₁, w₂)",
+      "[CRITICAL] Dot positioned at initial high-loss location on the surface",
+      "[CRITICAL] Gradient arrow (∇L) shown at dot's position and updates direction/magnitude each step",
+      "[CRITICAL] Dot moves downhill along −∇L direction on the surface",
+      "[CRITICAL] Separate loss curve (Loss vs iteration) plots historical values, updating synchronously with dot movement",
+      "Step size (learning rate) diminishes visually — shorter gradient arrows or explicit α label decreasing"
+    ],
+    "coverage_requirements": [
+      "Axis labels present ('w₁', 'w₂', 'Loss')",
+      "Gradient arrows visible and pointing in −∇L direction",
+      "Loss curve displayed and updating synchronously with dot",
+      "Step count or iteration number displayed",
+      "Learning rate value or α label shown"
+    ],
+    "common_failure_modes": [
+      "Dot moves but loss curve doesn't update (temporal drift) [CRITICAL DRIFT]",
+      "Gradient arrows point uphill instead of downhill (sign error in ∇L)",
+      "Surface renders but is not a meaningful loss landscape (flat or random)",
+      "Events occur out of sync (dot moves before gradient arrow updates)",
+      "Step size doesn't shrink (constant learning rate when decay is specified)",
+      "Loss curve shows random values instead of actual L(w₁,w₂) at dot position",
+      "3D surface rendering fails or times out (ThreeDScene config issues)",
+      "Dot floats above/below surface instead of staying on it"
+    ],
+    "version_conflict_notes": [
+      "manim_imports_ext → from manim import *",
+      "OldTex/OldTexText → Tex/MathTex in CE",
+      "CONFIG dict class pattern → __init__ parameters in CE",
+      "ContinualEdgeUpdate → custom updater in CE",
+      "Eyes/PiCreature ecosystem → not available in CE",
+      "NetworkScene/NetworkMobject → custom implementation needed",
+      "MNistMobject/PixelsFromVect → custom pixel rendering in CE",
+      "ExternallyAnimatedScene/TODOStub → not available in CE",
+      "FRAME_X_RADIUS/FRAME_Y_RADIUS → config.frame_width/2 in CE",
+      "TeacherStudentsScene → custom implementation needed",
+      "force_skipping/revert_to_original_skipping_status → not in CE",
+      "GraphScene API → Axes object methods in CE",
+      "UnitInterval → NumberLine in CE"
+    ]
+  },
+  {
+    "id": "mb_003_but_what_is_a_convolution",
+    "difficulty": "medium",
+    "category": "signal_processing",
+    "prompt": "Animate the convolution operation between a signal and a kernel. Show:\n1. A 1D signal plotted on a horizontal axis (bar chart or curve)\n2. A 1D kernel (filter) displayed as a sliding window\n3. The sliding window moves left-to-right along the signal\n4. At each position, show the element-wise product (animation or highlight)\n5. Show the integral (sum) accumulating in a separate output graph\n6. Animate the output graph building up point-by-point\n7. Label: 'Signal', 'Kernel', 'Convolution Output'",
+    "expected_concepts": [
+      "signal-processing",
+      "linear-algebra",
+      "direct-visualization",
+      "drift-sensitive"
+    ],
+    "source": "nabin2004/ManiBench",
+    "source_type": "level_3",
+    "title": "But What Is a Convolution?",
+    "pedagogical_intent": "Convolution is fundamentally about sliding and multiplying. The window movement is the core concept. Animation must make clear that output at position i depends on signal elements around position i. Without the sliding motion, the definition (f * g)(t) = ∫f(τ)g(t−τ)dτ remains opaque.",
+    "required_visual_events": [
+      "[CRITICAL] 1D signal plotted on horizontal axis as bar chart or smooth curve",
+      "[CRITICAL] Kernel/filter displayed as a visually distinct sliding window (different color or highlighted region)",
+      "[CRITICAL] Sliding window moves continuously left-to-right through the signal",
+      "[CRITICAL] Element-wise product highlighted at each window position (color change, overlay, or numeric display)",
+      "[CRITICAL] Integral/sum of products accumulates, shown as a running total or area",
+      "[CRITICAL] Output convolution graph builds dynamically point-by-point as window slides"
+    ],
+    "coverage_requirements": [
+      "Signal, kernel, and output labeled with text ('Signal', 'Kernel', 'Convolution Output')",
+      "Window visibly distinct from signal (different color, opacity, or border)",
+      "Output graph points added one by one, not all at once",
+      "Color coding or highlighting of product region at each step",
+      "Correspondence between window position and output point made visually clear"
+    ],
+    "common_failure_modes": [
+      "Window doesn't move (static visualization) [CRITICAL FAILURE — defeats entire purpose]",
+      "Kernel not visually distinct from signal (same color/style)",
+      "Output graph appears instantaneously without building point-by-point [CRITICAL DRIFT]",
+      "Product computation not shown or highlighted",
+      "No visual indication of where output point corresponds to input position",
+      "Kernel flipped incorrectly (convolution requires flip, correlation does not)",
+      "Window moves but output is not computed correctly (wrong summation)",
+      "Labels missing — viewer cannot tell which graph is signal vs output"
+    ],
+    "version_conflict_notes": [
+      "manim_imports_ext → from manim import *",
+      "InteractiveScene → Scene in CE",
+      "self.camera.frame manipulation → MovingCameraScene in CE",
+      "DieFace → custom implementation needed",
+      "GlowDot → Dot in CE (no built-in glow)",
+      "ParametricSurface constructor → Surface with different API in CE",
+      "SurfaceMesh → no direct CE equivalent",
+      "always_sort_to_camera → not available in CE",
+      "DecimalMatrix → Matrix or MobjectMatrix in CE",
+      "set_backstroke → set_stroke(background=True) in CE",
+      "fix_in_frame() → not available in CE",
+      "get_full_raster_image_path() → not in CE",
+      "time_span parameter on animations → not in CE",
+      "i2gp → axes.input_to_graph_point in CE"
+    ]
+  },
+  {
+    "id": "mb_004_eigenvectors_eigenvalues_chapter_14",
+    "difficulty": "hard",
+    "category": "linear_algebra",
+    "prompt": "Animate how eigenvectors behave under a 2×2 matrix transformation. Show:\n1. A 2D coordinate grid with basis vectors **e₁** and **e₂** highlighted\n2. A 2×2 matrix A visualized as a transformation (grid deforms)\n3. Most vectors rotate and change length\n4. Special vectors (eigenvectors) only change length (stay on same line)\n5. Color code eigenvectors distinctly (e.g., red for λ₁, blue for λ₂)\n6. Display eigenvalues λ₁ and λ₂ alongside eigenvectors\n7. Show transformation A applied smoothly over 2 seconds\n8. After transformation, highlight that eigenvectors are 'special'",
+    "expected_concepts": [
+      "linear-algebra",
+      "transformations",
+      "direct-visualization"
+    ],
+    "source": "nabin2004/ManiBench",
+    "source_type": "level_4",
+    "title": "Eigenvectors & Eigenvalues | Chapter 14",
+    "pedagogical_intent": "Eigenvectors are special because they don't rotate under transformation — they only scale. This visualization should make that property self-evident by showing most vectors rotating while eigenvectors stay put. The contrast between 'most vectors rotate' and 'eigenvectors only scale' is the entire lesson.",
+    "required_visual_events": [
+      "[CRITICAL] 2D coordinate grid (NumberPlane) rendered with gridlines visible",
+      "[CRITICAL] Basis vectors e₁ and e₂ highlighted with distinct colors",
+      "[CRITICAL] Linear transformation A applied smoothly — grid deforms, all vectors transform simultaneously over ~2 seconds",
+      "[CRITICAL] Eigenvectors identified and colored distinctly (e.g., red for λ₁, blue for λ₂) before or during transformation",
+      "[CRITICAL] Eigenvalue labels (λ₁ = ..., λ₂ = ...) displayed as numeric values near eigenvectors",
+      "[CRITICAL] Eigenvectors visibly remain on the same line (collinear) while other vectors rotate — this is the key visual proof"
+    ],
+    "coverage_requirements": [
+      "Matrix A displayed with numeric entries (e.g., [[3,1],[0,2]])",
+      "Eigenvalue numbers shown (not just symbols)",
+      "Eigenvector colors consistent before, during, and after transformation",
+      "Before/after transformation visible or comparable (showing grid deformation)",
+      "At least one non-eigenvector shown rotating for contrast"
+    ],
+    "common_failure_modes": [
+      "Eigenvectors rotate during transformation [CRITICAL LOGIC ERROR — defeats the entire point]",
+      "Eigenvalues not displayed or shown only as symbols without numbers",
+      "Grid deforms but eigenvectors not highlighted or distinguished",
+      "Color coding inconsistent (eigenvector changes color mid-animation)",
+      "Transformation occurs too fast (<0.5s) or too slow (>5s) to observe",
+      "Matrix A not shown — viewer cannot verify which transformation was applied",
+      "Only eigenvectors shown without contrast vectors — specialness not evident",
+      "ApplyMatrix/LinearTransformationScene API used incorrectly"
+    ],
+    "version_conflict_notes": [
+      "manim_imports_ext → from manim import *",
+      "CONFIG dict pattern → __init__ parameters in CE",
+      "OldTex/OldTexText → Tex/MathTex in CE",
+      "LinearTransformationScene API differences (apply_transposed_matrix, i_hat/j_hat)",
+      "TeacherStudentsScene/PiCreature system → not in CE",
+      "ExternallyAnimatedScene → not in CE",
+      "self.camera.frame manipulation → MovingCameraScene in CE",
+      "Matrix.get_mob_matrix() → get_entries() in CE",
+      "set_color_by_gradient, apply_depth_test → GL-specific rendering",
+      "self.embed() → not available in CE"
+    ]
+  },
+  {
+    "id": "mb_005_the_determinant_chapter_6",
+    "difficulty": "easy",
+    "category": "linear_algebra",
+    "prompt": "Animate the geometric interpretation of the determinant. Show:\n1. A unit parallelogram (defined by basis vectors **u** and **v**)\n2. A 2×2 matrix A applied to the parallelogram\n3. The parallelogram transforms smoothly\n4. Label: 'Original Area = 1'\n5. After transformation, label: 'New Area = |det(A)|'\n6. Show the numerical value of det(A) updating as the transformation occurs\n7. Display the 2×2 matrix values alongside",
+    "expected_concepts": [
+      "linear-algebra",
+      "visualization",
+      "direct-visualization"
+    ],
+    "source": "nabin2004/ManiBench",
+    "source_type": "level_2",
+    "title": "The Determinant | Chapter 6",
+    "pedagogical_intent": "Determinant measures how much a linear transformation scales area. This must be crystal clear: original area 1 → new area |det(A)|. This is a Level 2 problem — straightforward to implement, good for baseline testing.",
+    "required_visual_events": [
+      "[CRITICAL] Unit parallelogram visualized with 'Area = 1' label, defined by basis vectors u and v",
+      "[CRITICAL] 2×2 matrix A displayed with numeric entries",
+      "[CRITICAL] Parallelogram transforms smoothly under matrix A — grid deforms simultaneously",
+      "[CRITICAL] New area labeled: 'New Area = |det(A)| = [numeric value]'",
+      "[CRITICAL] Determinant value displayed numerically and updates during transformation (interpolates from 1 to det(A))"
+    ],
+    "coverage_requirements": [
+      "Original area labeled as 1",
+      "New area computed and labeled with numeric value",
+      "Matrix displayed with numeric entries",
+      "Determinant value numeric and visible",
+      "Parallelogram filled or shaded to make area visually apparent"
+    ],
+    "common_failure_modes": [
+      "Transformation occurs but area not labeled (missing pedagogical annotation)",
+      "Determinant value not displayed or only symbolic (no numeric value)",
+      "Matrix not shown — viewer cannot verify det computation",
+      "Transformation disconnected from area change (area label doesn't update)",
+      "Parallelogram not filled/shaded — area change not visually apparent",
+      "Negative determinant case not handled (orientation flip not shown)"
+    ],
+    "version_conflict_notes": [
+      "manim_imports_ext → from manim import *",
+      "CONFIG dict pattern → __init__ parameters in CE",
+      "OldTex/OldTexText → Tex/MathTex in CE",
+      "Circle.__init__(self, **kwargs) old-style super → super().__init__() in CE",
+      "VMobject(*mobjects) grouping → VGroup in CE",
+      ".split() on mobjects → indexing or .submobjects in CE",
+      "SVGMobject('RightHandOutline') bare filename → full path in CE",
+      "ShowCreation → Create in CE",
+      "add_transformable_mobject/add_moving_mobject → different LinearTransformationScene API in CE",
+      "get_det_text() → custom helper, not standard CE"
+    ]
+  },
+  {
+    "id": "mb_006_but_what_is_the_central_limit_theorem",
+    "difficulty": "medium",
+    "category": "probability",
+    "prompt": "Animate the Central Limit Theorem by showing how the distribution of sample means approaches a normal distribution. Show:\n1. Histogram of samples from an arbitrary distribution (e.g., uniform or bimodal)\n2. Repeatedly draw random samples, compute their mean, and add to a separate histogram\n3. Animate the second histogram morphing from random/flat to a bell curve (normal distribution)\n4. Overlay or label the resulting normal distribution\n5. Show text: 'Distribution of sample means → Normal distribution'",
+    "expected_concepts": [
+      "probability",
+      "statistics",
+      "direct-visualization",
+      "drift-sensitive"
+    ],
+    "source": "nabin2004/ManiBench",
+    "source_type": "level_3",
+    "title": "But What Is the Central Limit Theorem?",
+    "pedagogical_intent": "Show that regardless of the original distribution's shape, the distribution of sample means converges to normal. The gradual morphing is essential — it shows the convergence PROCESS, not just the end state. Showing the original non-normal distribution as contrast is critical.",
+    "required_visual_events": [
+      "[CRITICAL] Original (non-normal) distribution histogram visualized — should be clearly NOT a bell curve",
+      "[CRITICAL] Samples being drawn from original distribution with visual indication (highlighting, arrows, or dots moving)",
+      "[CRITICAL] Sample means computed and added to second histogram one at a time",
+      "[CRITICAL] Histogram of sample means builds progressively bar by bar or batch by batch",
+      "[CRITICAL] Histogram visibly converges toward a bell-curve shape through the progressive building process",
+      "Normal distribution curve overlaid on the histogram of means for comparison"
+    ],
+    "coverage_requirements": [
+      "Original distribution labeled (e.g., 'Uniform Distribution' or 'Bimodal Distribution')",
+      "Sampling process visually indicated (not just stated in text)",
+      "Normal distribution labeled or overlaid as curve",
+      "Text explanation of CLT present ('Distribution of sample means → Normal')",
+      "Sample size n labeled or indicated"
+    ],
+    "common_failure_modes": [
+      "Histogram appears fully formed as normal without morphing [CRITICAL DRIFT — misses the convergence process]",
+      "No indication of sampling process (means just appear)",
+      "Original distribution not shown or compared (no baseline reference)",
+      "Histogram doesn't build progressively (all bars appear at once)",
+      "Normal curve doesn't appear for comparison",
+      "Original distribution is already normal (defeats the purpose of CLT demo)",
+      "Random number generation produces non-reproducible results across renders",
+      "BarChart/Histogram API issues in CE (constructor differences)"
+    ],
+    "version_conflict_notes": [
+      "manim_imports_ext → from manim import *",
+      "InteractiveScene → Scene in CE",
+      "self.frame → self.camera.frame in CE",
+      "axes.bind_graph_to_func() → always_redraw in CE",
+      "TrueDot.make_3d() → Dot3D in CE",
+      "set_shading(ambient, diffuse, specular) → not in CE Cairo renderer",
+      "make_number_changeable() → DecimalNumber with updaters in CE",
+      "FillArrow → Arrow in CE",
+      "GlowDot → Dot in CE (no glow effect)",
+      "DieFace → custom implementation needed",
+      "self.add_sound() → different path resolution in CE"
+    ]
+  },
+  {
+    "id": "mb_007_the_medical_test_paradox",
+    "difficulty": "easy",
+    "category": "probability",
+    "prompt": "Animate Bayes' theorem using the 'Bayes box' visualization. Show:\n1. A rectangle divided into four quadrants representing:\n   - P(sick ∩ +)  (top-left)\n   - P(not-sick ∩ +)  (top-right)\n   - P(sick ∩ −)  (bottom-left)\n   - P(not-sick ∩ −)  (bottom-right)\n2. Initially, populate with hypothetical counts (e.g., 1 sick person in 1000)\n3. Animate the division showing how many test + among the 1000\n4. Highlight the sick population who tested + (top-left)\n5. Show final calculation: P(sick | +) = (top-left) / (top-left + top-right)\n6. Display final probability and explain the paradox (test is 95% accurate, but low disease prevalence → high false positive rate)",
+    "expected_concepts": [
+      "probability",
+      "bayes-theorem",
+      "direct-visualization"
+    ],
+    "source": "nabin2004/ManiBench",
+    "source_type": "level_2",
+    "title": "The Medical Test Paradox",
+    "pedagogical_intent": "Show that a 95% accurate test combined with low disease prevalence (1 in 1000) leads to mostly false positives. The box visualization makes this intuition clear by showing the relative sizes of populations. This is a Level 2 problem — straightforward layout, good for baseline.",
+    "required_visual_events": [
+      "[CRITICAL] Rectangle divided into four quadrants (2×2 grid) with clear borders",
+      "[CRITICAL] All four populations labeled: sick+positive, sick+negative, healthy+positive, healthy+negative with counts",
+      "[CRITICAL] Populations animated — quadrant areas fill, dots appear, or bars grow to represent counts",
+      "[CRITICAL] Step-by-step Bayes calculation: P(sick | +) = P(sick ∩ +) / P(+) shown with numeric substitution",
+      "[CRITICAL] Final probability computed and displayed as a surprising number (e.g., ~1.9% despite 95% test accuracy)"
+    ],
+    "coverage_requirements": [
+      "All four quadrants labeled with text and numeric counts",
+      "Numeric counts or percentages shown (e.g., 1 sick in 1000)",
+      "Formula displayed: P(sick | +) = ... with numeric substitution",
+      "Final probability number visible and highlighted as counterintuitive",
+      "Test accuracy (e.g., 95%) stated explicitly"
+    ],
+    "common_failure_modes": [
+      "Populations don't update or animate (static image, no progression)",
+      "Final calculation not shown (formula omitted)",
+      "Formula missing or only symbolic (no numeric values substituted)",
+      "Paradox not explained — viewer doesn't understand why result is surprising",
+      "Quadrants not clearly delineated (borders missing or too faint)",
+      "Counts are mathematically incorrect (don't add up to population)",
+      "Highlighting doesn't focus on the relevant numerator/denominator regions"
+    ],
+    "version_conflict_notes": [
+      "manim_imports_ext → from manim import *",
+      "CONFIG dict pattern → __init__ parameters in CE",
+      "OldTex/OldTexText → Tex/MathTex in CE",
+      "ApplyMethod(obj.method, arg) → obj.animate.method(arg) in CE",
+      "self.embed() → not available in CE",
+      "set_gloss() → GL shader-based, not in CE",
+      "self.camera.frame → different API in CE",
+      "SVGMobject bare name strings → full file paths in CE",
+      "PiCreature ecosystem → not in CE",
+      "FullScreenFadeRectangle → FullScreenRectangle or manual in CE",
+      "refresh_triangulation() → not needed in CE"
+    ]
+  },
+  {
+    "id": "mb_008_visualizing_the_chain_rule",
+    "difficulty": "medium",
+    "category": "calculus",
+    "prompt": "Animate the chain rule using function composition. Show:\n1. Two functions: g(x) and f(u), where y = f(g(x))\n2. Visualize g: x → u mapping (e.g., parabola)\n3. Visualize f: u → y mapping (e.g., exponential or sine)\n4. Show how a small change dx in x produces:\n   - A small change du in u (via g')\n   - A small change dy in u (via f')\n   - Overall: dy = f'(u) · g'(x) · dx\n5. Animate the propagation of the infinitesimal change through both functions\n6. Display the composition of derivatives: d/dx[f(g(x))] = f'(g(x)) · g'(x)",
+    "expected_concepts": [
+      "calculus",
+      "function-composition",
+      "direct-visualization"
+    ],
+    "source": "nabin2004/ManiBench",
+    "source_type": "level_3",
+    "title": "Visualizing the Chain Rule",
+    "pedagogical_intent": "Show that derivatives compose: the overall slope is the product of individual slopes. The animation must show the causal chain dx → du → dy in correct order (g first, then f), making the multiplication of derivatives intuitive. Showing the wrong order is a critical logic error.",
+    "required_visual_events": [
+      "[CRITICAL] Function g(x) plotted on its own axes with label",
+      "[CRITICAL] Function f(u) plotted on separate axes with label",
+      "[CRITICAL] Variables labeled: input x, intermediate u = g(x), output y = f(u)",
+      "[CRITICAL] Small change dx shown visually on g's plot (small bracket or highlighted segment)",
+      "[CRITICAL] dx propagates through g to produce du = g'(x)·dx — shown as amplified/reduced segment on u-axis",
+      "[CRITICAL] du propagates through f to produce dy = f'(u)·du — shown as final output change",
+      "[CRITICAL] Chain rule formula displayed: d/dx[f(g(x))] = f'(g(x)) · g'(x)"
+    ],
+    "coverage_requirements": [
+      "Both function graphs labeled with function names",
+      "Infinitesimal changes indicated visually (dx, du, dy) with brackets or segments",
+      "Arrows or animations showing causal propagation direction (x → u → y)",
+      "Derivative symbols shown (f', g', or d/dx notation)",
+      "Connection between graphs made explicit (output of g feeds into f)"
+    ],
+    "common_failure_modes": [
+      "Changes propagate in wrong order (f then g instead of g then f) [CRITICAL LOGIC ERROR]",
+      "Formula not displayed or shown only symbolically without connection to animation",
+      "Only one function shown (the composition is invisible)",
+      "Infinitesimal changes not visually indicated (just text, no visual segments)",
+      "Propagation speeds mismatched (du appears before dx is fully shown)",
+      "Connection between g's output and f's input not animated",
+      "dx, du, dy all shown simultaneously instead of sequentially"
+    ],
+    "version_conflict_notes": [
+      "manim_imports_ext → from manim import *",
+      "CONFIG dict pattern → __init__ parameters in CE",
+      "OldTex/OldTexText → Tex/MathTex in CE",
+      "GraphScene → Axes object methods in CE",
+      "ReconfigurableScene.transition_to_alt_config() → no CE equivalent",
+      "TeacherStudentsScene/PiCreatureScene → not in CE",
+      "NumberLine number_to_point/point_to_number → different API in CE",
+      "ApplyMethod(mob.method, arg) → mob.animate.method(arg) in CE",
+      "ParametricCurve constructor → ParametricFunction in CE",
+      "expression_parts on Tex → get_parts_by_tex() in CE"
+    ]
+  },
+  {
+    "id": "mb_009_integration_and_the_fundamental_theorem_of_calcu",
+    "difficulty": "medium",
+    "category": "calculus",
+    "prompt": "Animate the Fundamental Theorem of Calculus, showing the relationship between differentiation and integration. Show:\n1. A function f(x) plotted (e.g., parabola)\n2. The derivative f'(x) shown below\n3. Animate the area under f'(x) from 0 to x accumulating\n4. Show a vertical line moving from left to right, sweeping the area\n5. Display a graph of the accumulated area (which equals f(x))\n6. Demonstrate: ∫₀ˣ f'(t) dt = f(x) − f(0)\n7. Animate several values of x and show the correspondence",
+    "expected_concepts": [
+      "calculus",
+      "integration",
+      "direct-visualization"
+    ],
+    "source": "nabin2004/ManiBench",
+    "source_type": "level_3",
+    "title": "Integration and the Fundamental Theorem of Calculus",
+    "pedagogical_intent": "Show that integration undoes differentiation. The sweep animation makes clear that area accumulation (integration) produces the original function. The progressive sweep is the fundamental insight — it must NOT appear all at once.",
+    "required_visual_events": [
+      "[CRITICAL] Function f(x) plotted on upper axes with label",
+      "[CRITICAL] Derivative f'(x) plotted on lower axes with label, visually distinguished from f",
+      "[CRITICAL] Vertical sweep line moves left-to-right through f'(x) plot, progressively shading the area underneath",
+      "[CRITICAL] Accumulated area under f'(x) displayed dynamically — shaded region grows as sweep line advances, and/or numeric value updates",
+      "[CRITICAL] FTC formula displayed: ∫₀ˣ f'(t) dt = f(x) − f(0)"
+    ],
+    "coverage_requirements": [
+      "Both f and f' labeled clearly with function names",
+      "Sweep line visibly distinct (different color or dashed)",
+      "Area accumulation indicator: growing shaded region AND/OR numeric counter",
+      "Formula with integral symbol (∫) displayed",
+      "Correspondence between accumulated area and f(x) value made explicit"
+    ],
+    "common_failure_modes": [
+      "Area appears instantaneously without sweep [CRITICAL DRIFT — misses the accumulation concept]",
+      "Accumulated area not synchronized with f(x) plot (correspondence broken)",
+      "Formula not displayed or only shown without numeric verification",
+      "Sweep line not visible or moves too fast to follow",
+      "f and f' not clearly distinguished (same color, no labels)",
+      "Area under f'(x) shaded incorrectly (wrong function or wrong bounds)",
+      "Riemann sum rectangles shown but never transition to continuous area"
+    ],
+    "version_conflict_notes": [
+      "manim_imports_ext → from manim import *",
+      "CONFIG dict pattern → __init__ parameters in CE",
+      "OldTex/OldTexText → Tex/MathTex in CE",
+      "Car/MoveCar/Speedometer → custom implementation needed",
+      "GraphScene → Axes in CE",
+      "ReconfigurableScene.transition_to_alt_config() → not in CE",
+      "PiCreatureScene/TeacherStudentsScene → not in CE",
+      "ThreeDMobject → Surface in CE",
+      "is_subpath attribute → not in CE",
+      "pointwise_become_partial → different API in CE",
+      "Imports from _2017.eoc.chapter1/chapter2 → GL project structure"
+    ]
+  },
+  {
+    "id": "mb_010_taylor_series",
+    "difficulty": "hard",
+    "category": "calculus",
+    "prompt": "Animate the Taylor series expansion of a function (e.g., sin(x), e^x). Show:\n1. The original function plotted in black\n2. Start with the 0th-order term (constant): P₀(x) = f(0)\n3. Progressively add terms: P₁(x), P₂(x), P₃(x), ...\n4. Color-code each added term (e.g., red for linear, blue for quadratic, green for cubic)\n5. Animate each partial sum being drawn on top of the function\n6. Show numerical coefficients of the Taylor series\n7. Display text explaining convergence: 'Higher-order terms improve approximation'\n8. Animate 5–8 terms, showing convergence toward the original function",
+    "expected_concepts": [
+      "calculus",
+      "series",
+      "direct-visualization"
+    ],
+    "source": "nabin2004/ManiBench",
+    "source_type": "level_4",
+    "title": "Taylor Series",
+    "pedagogical_intent": "Show that any smooth function can be approximated by polynomials of increasing degree. The sequential, one-at-a-time addition of terms is the core pedagogical device — it builds intuition about how each additional term captures finer detail of the function's behavior.",
+    "required_visual_events": [
+      "[CRITICAL] Original function (e.g., sin(x) or eˣ) plotted in black/dark color as reference",
+      "[CRITICAL] Partial sums P₀, P₁, P₂, ... added ONE AT A TIME with animation (Transform or Create)",
+      "[CRITICAL] Each partial sum colored distinctly (e.g., P₀=red, P₁=blue, P₂=green) and labeled",
+      "[CRITICAL] Approximation visibly improves with each added term — polynomial curve gets closer to original function",
+      "[CRITICAL] By the final term (5th–8th), approximation closely matches original function in visible region"
+    ],
+    "coverage_requirements": [
+      "Numerical coefficients of Taylor series shown (e.g., 1, x, x²/2!, x³/3!, ...)",
+      "Term labels (P₀, P₁, P₂, ... or 'Order 0', 'Order 1', ...)",
+      "Color coding consistent — each order has its own color",
+      "Convergence explanation text present ('Higher-order terms improve approximation')",
+      "Original function visible throughout (not covered by partial sums)"
+    ],
+    "common_failure_modes": [
+      "Terms added all at once instead of sequentially [CRITICAL DRIFT — defeats entire purpose]",
+      "Color coding missing or inconsistent across terms",
+      "Coefficients not displayed (no numeric annotation)",
+      "No visual indication of improving approximation (all partial sums look similar)",
+      "Original function missing or hard to see under partial sums",
+      "Wrong Taylor coefficients computed (mathematical error)",
+      "Partial sums plotted on wrong x-range (too narrow to see convergence)",
+      "Previous partial sum not removed or faded — visual clutter"
+    ],
+    "version_conflict_notes": [
+      "manim_imports_ext → from manim import *",
+      "CONFIG dict pattern → __init__ parameters in CE",
+      "OldTex/OldTexText → Tex/MathTex in CE",
+      "GraphScene → Axes in CE",
+      "ReconfigurableScene → no CE equivalent",
+      "TeacherStudentsScene/PiCreature system → not in CE",
+      "AreaIsDerivative → custom implementation needed",
+      "align_using_submobjects in next_to() → may not be supported in CE",
+      "FullScreenFadeRectangle → FullScreenRectangle in CE",
+      "self.foreground_mobjects → z_index or bring_to_front in CE"
+    ]
+  },
+  {
+    "id": "mb_011_the_hairy_ball_theorem",
+    "difficulty": "hard",
+    "category": "topology",
+    "prompt": "Animate the Hairy Ball Theorem: a continuous vector field on a 2-sphere must have at least one point where the vector is zero (a 'bald spot'). Show:\n1. A 3D sphere rendered with rotation/camera movement\n2. A vector field drawn on the sphere (many small arrows pointing tangent to the surface)\n3. Attempt to orient all vectors continuously (smoothly, without discontinuities)\n4. Show that this is impossible: at least one point must have zero vector (bald spot)\n5. Animate the 'combing' process, showing where tangency requirements fail\n6. Highlight the bald spot with special visual marker",
+    "expected_concepts": [
+      "topology",
+      "vector-fields",
+      "direct-visualization",
+      "multi-scene"
+    ],
+    "source": "nabin2004/ManiBench",
+    "source_type": "level_5",
+    "title": "The Hairy Ball Theorem",
+    "pedagogical_intent": "Demonstrate a surprising topological fact: you cannot comb the hair on a sphere smooth — there must always be at least one bald spot (zero vector). This is the hardest problem in the dataset because it requires 3D rendering, dense vector fields, and animation of a topological impossibility proof. The combing attempt and eventual failure are the essential pedagogical elements.",
+    "required_visual_events": [
+      "[CRITICAL] 3D sphere rendered with proper shading, lighting, and camera rotation to show it's truly 3-dimensional",
+      "[CRITICAL] Dense tangent vector field visualized as many small arrows on the sphere's surface, all pointing tangent (not normal)",
+      "[CRITICAL] Combing/alignment animated — vectors rotate/reorient in an attempt to all point in a consistent direction",
+      "[CRITICAL] Discontinuity or impossibility becomes evident — vectors near the bald spot become erratic, shrink to zero, or show visible conflict",
+      "[CRITICAL] Bald spot highlighted with special visual marker (glowing dot, color change, or label)"
+    ],
+    "coverage_requirements": [
+      "Sphere clearly 3D with proper perspective (not a flat circle projection)",
+      "Vector field dense enough to be meaningful (≥30–50 visible arrows)",
+      "Combing process shown progressively (not instant)",
+      "Bald spot visually distinct from rest of sphere",
+      "Title or text explanation of the theorem",
+      "Camera rotation to show the sphere from multiple angles"
+    ],
+    "common_failure_modes": [
+      "Sphere not rendered in 3D (appears as flat 2D circle) [CRITICAL]",
+      "Vector field missing or too sparse (<10 arrows, meaningless)",
+      "Combing process not animated (static before/after, no progression)",
+      "Bald spot not identified or highlighted",
+      "Theorem's impossibility not demonstrated (vectors all seem fine)",
+      "Vectors point normal to sphere instead of tangent (wrong geometry)",
+      "Rendering times out (>30 seconds) due to too many 3D objects",
+      "Arrow3D or similar 3D vector objects not supported or too slow",
+      "Camera doesn't rotate — can't see the sphere is actually 3D"
+    ],
+    "version_conflict_notes": [
+      "manim_imports_ext → from manim import *",
+      "InteractiveScene → ThreeDScene in CE",
+      "self.frame → self.camera.frame in CE",
+      "frame.reorient(theta, phi, gamma) → set_euler_angles in CE",
+      "frame.add_ambient_rotation() → custom updater in CE",
+      "Sphere.set_clip_plane → not in CE",
+      "always_sort_to_camera → set_z_index in CE",
+      "TexturedSurface/TexturedGeometry → limited texture support in CE",
+      ".obj model loading → not available in CE",
+      "DotCloud with per-point radius/opacity → simpler CE DotCloud",
+      "StreamLines/AnimatedStreamLines → different constructor in CE",
+      "apply_depth_test()/deactivate_depth_test() → not in CE Cairo renderer",
+      "set_perpendicular_to_camera → not in CE",
+      "TimeVaryingVectorField → manual updater in CE",
+      "TracingTail → TracedPath in CE",
+      "GlowDot → no CE equivalent"
+    ]
+  },
+  {
+    "id": "mb_012_the_unexpectedly_hard_windmill_problem",
+    "difficulty": "hard",
+    "category": "geometry",
+    "prompt": "Animate the windmill problem: given n points in general position, a rotating line sweeps continuously and passes through at least two points at all times. Show:\n1. A set of n points (e.g., 5–8) scattered randomly\n2. A line starting horizontal, passing through two points\n3. The line rotates continuously (angular velocity constant or nearly constant)\n4. Whenever the line is about to lose a point, it pivots to pick up a new point (to maintain 2-point contact)\n5. Animate the pivoting process\n6. Show the line rotating through a full 180°, demonstrating that the pattern repeats\n7. Visualize the 'windmill' motion dynamically",
+    "expected_concepts": [
+      "geometry",
+      "combinatorics",
+      "drift-sensitive",
+      "multi-scene"
+    ],
+    "source": "nabin2004/ManiBench",
+    "source_type": "level_4",
+    "title": "The Unexpectedly Hard Windmill Problem",
+    "pedagogical_intent": "Show that for any finite set of points in general position, a windmill process exists where a line rotates continuously, pivoting when it hits each point. The geometric elegance is that timing is determined entirely by point positions — pivots happen at precisely the right angles. This was IMO 2011 Problem 2, and the animation makes the solution strategy visually obvious.",
+    "required_visual_events": [
+      "[CRITICAL] Set of n points (5–8) scattered in general position, each visually distinct (colored dots)",
+      "[CRITICAL] Line rendered passing through initial pivot point, extending across the screen",
+      "[CRITICAL] Line rotates smoothly and continuously around current pivot point",
+      "[CRITICAL] Pivot transitions occur at geometrically correct times — when line reaches the next point, pivot transfers smoothly",
+      "[CRITICAL] Line always passes through exactly one point (the current pivot), hitting others as it sweeps",
+      "Full 180° (or 360°) rotation completed, demonstrating the periodic nature of the windmill process"
+    ],
+    "coverage_requirements": [
+      "Points labeled or visually distinct (different colors, sizes, or numbered)",
+      "Current pivot point highlighted (glow, larger size, or distinct color)",
+      "Line clearly passes through current pivot point at all times",
+      "Rotation direction clear and consistent (clockwise or counterclockwise)",
+      "Pivot transition moments visually marked (flash, color change, or sound)"
+    ],
+    "common_failure_modes": [
+      "Pivots occur randomly or at wrong times [CRITICAL TIMING ERROR — must be geometrically correct]",
+      "Line loses contact with pivot point during rotation",
+      "Rotation not smooth (jerky, discontinuous, or teleporting)",
+      "180° or 360° rotation not completed",
+      "Points not clearly distinguished from each other",
+      "Pivot point not highlighted — viewer can't tell which point is current pivot",
+      "Points placed in degenerate position (collinear) breaking the algorithm",
+      "Line doesn't extend to screen edges (appears as short segment)",
+      "Angular velocity changes erratically instead of being smooth"
+    ],
+    "version_conflict_notes": [
+      "manim_imports_ext → from manim import *",
+      "CONFIG dict pattern → __init__ parameters in CE",
+      "OldTex/OldTexText → Tex/MathTex in CE",
+      "force_skipping/revert_to_original_skipping_status → not in CE",
+      "MovingCameraScene with self.camera_frame → self.camera.frame in CE",
+      "PiCreature ecosystem → not in CE",
+      "Clock/ClockPassesTime → custom implementation needed",
+      "Lightbulb SVGMobject → custom implementation needed",
+      "FullScreenFadeRectangle → FullScreenRectangle in CE",
+      "add_sound() → different path resolution in CE",
+      "append_vectorized_mobject() → append_points() in CE",
+      "FadeInFrom(m, LEFT) → FadeIn(m, shift=LEFT) in CE",
+      "background_stroke_width/color → set_stroke(background=True) in CE",
+      "GREY_E/GREY_B/GREY_BROWN colors → may differ in CE"
+    ]
+  }
+]

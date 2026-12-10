@@ -75,6 +75,8 @@ def test_build_docker_command_hardening_flags() -> None:
     )
     assert cmd[:5] == ["docker", "run", "--rm", "--name", "manim_sb_test123"]
     assert "--network=none" in cmd
+    assert "--read-only" in cmd
+    assert "--tmpfs" in cmd
     assert "--cap-drop=ALL" in cmd
     assert "--security-opt=no-new-privileges:true" in cmd
     assert "--memory=2g" in cmd
@@ -127,3 +129,34 @@ def test_run_success_copies_mp4(tmp_path: Path) -> None:
     assert result.success is True
     assert result.video_path == output_dir / "MyScene.mp4"
     assert result.video_path.read_bytes() == b"final-video-bytes"
+
+
+def test_run_cancel_event_kills_container(tmp_path: Path) -> None:
+    import threading
+
+    runner = DockerSandboxRunner(SandboxConfig(timeout_seconds=30))
+    cancel_ev = threading.Event()
+    rm_calls: list[list[str]] = []
+
+    fake_popen = MagicMock()
+    fake_popen.poll.side_effect = lambda: (cancel_ev.set() or None)
+    fake_popen.communicate.return_value = ("", "")
+
+    def fake_run(cmd: list[str], **kwargs):
+        rm_calls.append(cmd)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with (
+        patch("manim_harness.sandbox.docker_runner.subprocess.Popen", return_value=fake_popen),
+        patch("manim_harness.sandbox.docker_runner.subprocess.run", side_effect=fake_run),
+    ):
+        result = runner.run(
+            "class CancelScene(Scene):\n    def construct(self): pass\n",
+            tmp_path,
+            cancel_event=cancel_ev,
+        )
+
+    assert result.success is False
+    assert result.exit_code == -2
+    assert "cancelled" in result.error_summary.lower()
+    assert any(c[:3] == ["docker", "rm", "-f"] for c in rm_calls)

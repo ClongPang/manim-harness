@@ -24,6 +24,13 @@ _DEPRECATED_APIS: dict[str, str] = {
     "FadeOutAndShift": "Use `FadeOut(mob, shift=...)` instead of `FadeOutAndShift(...)`.",
     "ShowCreationThenDestruction": "Use `ShowPassingFlash(...)` instead of `ShowCreationThenDestruction(...)`.",
     "get_graph": "Use `axes.plot(...)` instead of deprecated `axes.get_graph(...)`.",
+    "InteractiveScene": "Use `Scene` or `ThreeDScene` in Manim CE (`InteractiveScene` is ManimGL-only).",
+    "manim_imports_ext": "Use `from manim import *` instead of ManimGL `manim_imports_ext`.",
+    "f_always": "Use `always_redraw(...)` or `mob.add_updater(...)` instead of ManimGL `f_always`.",
+    "OldTex": "Use `MathTex(...)` or `Tex(...)` instead of `OldTex`.",
+    "OldTexText": "Use `Tex(...)` or `Text(...)` instead of `OldTexText`.",
+    "ApplyMethod": "Use `mob.animate.<method>(...)` instead of deprecated `ApplyMethod`.",
+    "SmallDot": "Use `Dot(radius=0.04)` instead of ManimGL `SmallDot`.",
 }
 
 _FORBIDDEN_MODULES = {"subprocess", "urllib", "requests", "socket", "http.client"}
@@ -56,11 +63,19 @@ class PrecheckResult(BaseModel):
 
 
 @lru_cache(maxsize=2)
-def _load_symbols(symbols_path: str) -> tuple[str, frozenset[str]]:
+def _load_symbols(
+    symbols_path: str,
+) -> tuple[str, frozenset[str], dict[str, frozenset[str]]]:
     data = json.loads(Path(symbols_path).read_text(encoding="utf-8"))
     version = str(data.get("manim_version", "unknown"))
     exports = frozenset(data.get("exports", []))
-    return version, exports
+    raw_members = data.get("class_members", {})
+    class_members = {
+        str(k): frozenset(str(m) for m in v)
+        for k, v in raw_members.items()
+        if isinstance(v, list)
+    }
+    return version, exports, class_members
 
 
 def _extract_target_names(target: ast.AST, out: set[str]) -> None:
@@ -152,7 +167,7 @@ class ManimASTPrechecker:
 
     def __init__(self, symbols_path: Optional[Path] = None) -> None:
         path = str((symbols_path or _SYMBOLS_PATH).resolve())
-        self.manim_version, self.manim_exports = _load_symbols(path)
+        self.manim_version, self.manim_exports, self.class_members = _load_symbols(path)
         self._builtin_names = frozenset(dir(builtins))
 
     def check(self, code: str) -> PrecheckResult:
@@ -177,10 +192,92 @@ class ManimASTPrechecker:
         self._check_scene_definition(tree, issues)
         self._check_forbidden_calls(tree, issues)
         self._check_deprecated_apis(tree, issues)
+        self._check_class_member_calls(tree, issues)
+        self._check_latex_braces(tree, issues)
         if _has_manim_star_import(tree):
             self._check_unknown_symbols(tree, issues)
 
         return self._finish(issues, start)
+
+    def _infer_root_class(self, expr: ast.AST) -> Optional[str]:
+        if isinstance(expr, ast.Call):
+            if isinstance(expr.func, ast.Name) and expr.func.id in self.class_members:
+                return expr.func.id
+            if isinstance(expr.func, ast.Attribute) and isinstance(expr.func.value, ast.Call):
+                return self._infer_root_class(expr.func.value)
+        return None
+
+    def _check_class_member_calls(self, tree: ast.Module, issues: list[PrecheckIssue]) -> None:
+        var_types: dict[str, str] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                inferred = self._infer_root_class(node.value)
+                if inferred:
+                    var_types[node.targets[0].id] = inferred
+
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+            ):
+                var_name = node.func.value.id
+                attr = node.func.attr
+                if attr.startswith("_") or attr == "animate" or attr in _DEPRECATED_APIS:
+                    continue
+                cls_name = var_types.get(var_name)
+                if not cls_name or cls_name not in self.class_members:
+                    continue
+                members = self.class_members[cls_name]
+                if attr not in members:
+                    matches = difflib.get_close_matches(attr, sorted(members), n=3, cutoff=0.55)
+                    suggestion = (
+                        f"Did you mean `{var_name}.{matches[0]}(...)`?"
+                        if matches
+                        else f"Check `{cls_name}` methods in Manim CE {self.manim_version}."
+                    )
+                    issues.append(
+                        PrecheckIssue(
+                            code="UNKNOWN_METHOD",
+                            line=node.lineno,
+                            message=f"`{cls_name}` has no method `.{attr}(...)` in Manim CE {self.manim_version}.",
+                            suggestion=suggestion,
+                        )
+                    )
+
+    def _check_latex_braces(self, tree: ast.Module, issues: list[PrecheckIssue]) -> None:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and _base_name(node.func) in {"MathTex", "Tex"}:
+                for arg in node.args:
+                    if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+                        continue
+                    tex = arg.value
+                    depth = 0
+                    escaped = False
+                    unbalanced = False
+                    for ch in tex:
+                        if escaped:
+                            escaped = False
+                            continue
+                        if ch == "\\":
+                            escaped = True
+                            continue
+                        if ch == "{":
+                            depth += 1
+                        elif ch == "}":
+                            depth -= 1
+                            if depth < 0:
+                                unbalanced = True
+                                break
+                    if unbalanced or depth != 0:
+                        issues.append(
+                            PrecheckIssue(
+                                code="LATEX_SYNTAX",
+                                line=node.lineno,
+                                message=f"Unbalanced curly braces in {_base_name(node.func)}(...) LaTeX string.",
+                                suggestion="Balance curly braces `{` and `}` inside the LaTeX string.",
+                            )
+                        )
 
     def _check_scene_definition(self, tree: ast.Module, issues: list[PrecheckIssue]) -> None:
         scene_classes: list[ast.ClassDef] = []

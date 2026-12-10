@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Literal, Optional, Protocol
@@ -25,6 +26,7 @@ from manim_harness.audio.tts import (
     build_narration_plan,
     format_narration_timing_prompt,
     mux_audio_video,
+    probe_media_duration,
     resolve_tts_voice,
 )
 from manim_harness.memory.episodic_memory import (
@@ -87,6 +89,8 @@ def build_graph(
     memory_top_k_neg: int = 3,
     memory_min_relevance: float = 0.25,
     checkpointer: Optional[BaseCheckpointSaver] = None,
+    cancel_event: Optional[threading.Event] = None,
+    freeze_memory: bool = False,
 ):
     """Compile the LangGraph self-healing state machine (V0, V1, V2, or V3)."""
     resolved_prechecker = prechecker or ManimASTPrechecker()
@@ -106,6 +110,7 @@ def build_graph(
             top_k_pos=memory_top_k_pos,
             top_k_neg=memory_top_k_neg,
             min_relevance=memory_min_relevance,
+            read_only=freeze_memory,
         )
         return {
             "retrieved_memory_context": retrieved.formatted_context,
@@ -193,10 +198,14 @@ def build_graph(
         probe_on = state.get("enable_layout_probe", enable_layout_probe)
         vlm_on = state.get("enable_vlm_review", enable_vlm_review)
 
+        run_kwargs: dict[str, Any] = (
+            {"cancel_event": cancel_event} if cancel_event is not None else {}
+        )
         result = runner.run(
             state["current_code"],
             output_dir=output_dir,
             enable_layout_probe=probe_on,
+            **run_kwargs,
         )
 
         history = list(state.get("history", []))
@@ -260,6 +269,43 @@ def build_graph(
             }
 
         layout_status: Optional[bool] = True if probe_on else None
+        target_dur = state.get("target_duration_sec")
+        if (
+            target_dur is not None
+            and target_dur > 0
+            and result.video_path is not None
+            and attempt < state["max_retries"]
+        ):
+            actual_dur = probe_media_duration(
+                result.video_path, sandbox_image=runner.config.image
+            )
+            if actual_dur > 0 and abs(actual_dur - target_dur) > max(2.5, target_dur * 0.25):
+                mismatch_msg = (
+                    f"Audio-video duration mismatch: rendered video is {actual_dur:.2f}s "
+                    f"vs narration {target_dur:.2f}s (diff {actual_dur - target_dur:+.2f}s). "
+                    f"Adjust run_time and self.wait() durations to stay within +/-25% of {target_dur:.2f}s."
+                )
+                history.append(
+                    {
+                        "attempt": attempt,
+                        "stage": "render",
+                        "success": False,
+                        "layout_passed": layout_status,
+                        "exit_code": result.exit_code,
+                        "timed_out": False,
+                        "duration_seconds": result.duration_seconds,
+                        "error_summary": mismatch_msg,
+                        "video_path": str(result.video_path),
+                    }
+                )
+                return {
+                    "attempt": attempt,
+                    "status": "duration_mismatch",
+                    "layout_passed": layout_status,
+                    "last_error": mismatch_msg,
+                    "video_path": str(result.video_path),
+                    "history": history,
+                }
         history.append(
             {
                 "attempt": attempt,
@@ -288,10 +334,13 @@ def build_graph(
         if not video_path_str:
             return {"status": "succeeded", "vlm_passed": True}
 
+        rubric = str(state.get("vlm_rubric", "") or "").strip()
+        review_extra: dict[str, Any] = {"rubric": rubric} if rubric else {}
         vlm_res = resolved_vlm.review(
             prompt=state["prompt"],
             video_path=Path(video_path_str),
             output_dir=Path(state["output_dir"]),
+            **review_extra,
         )
         history = list(state.get("history", []))
         history.append(
@@ -343,6 +392,17 @@ def build_graph(
         nar_ctx = state.get("narration_context", "").strip()
         if nar_ctx:
             user_msg = f"{user_msg}\n\n{nar_ctx}"
+        prior_failures = [
+            h for h in state.get("history", [])[:-1] if h.get("success") is False
+        ][-2:]
+        if prior_failures:
+            hist_lines = ["Previous failed attempts (do NOT regress earlier fixes):"]
+            for h in prior_failures:
+                err_snippet = " ".join(str(h.get("error_summary", "") or "").split())[:220]
+                hist_lines.append(
+                    f"- Attempt {h.get('attempt')} [{h.get('stage', 'render')}]: {err_snippet}"
+                )
+            user_msg = f"{user_msg}\n\n" + "\n".join(hist_lines)
         messages = [
             {"role": "system", "content": WRITER_SYSTEM_PROMPT},
             {"role": "user", "content": user_msg},
@@ -361,9 +421,9 @@ def build_graph(
 
     def distill_memory_node(state: HarnessState) -> dict[str, Any]:
         if (
-            not state.get("enable_memory", enable_memory)
+            freeze_memory
+            or not state.get("enable_memory", enable_memory)
             or resolved_memory is None
-            or state.get("status") != "succeeded"
         ):
             return {"memory_saved_pos": 0, "memory_saved_neg": 0}
 
@@ -450,6 +510,8 @@ def build_v0_graph(
     runner: DockerSandboxRunner,
     llm_client: LLMClient,
     checkpointer: Optional[BaseCheckpointSaver] = None,
+    cancel_event: Optional[threading.Event] = None,
+    freeze_memory: bool = False,
 ):
     """Backward-compatible V0 graph (precheck, layout probe, VLM, and memory disabled)."""
     return build_graph(
@@ -486,6 +548,9 @@ def run_pipeline(
     tts_voice: Optional[str] = None,
     narration_builder: Optional[Callable[..., NarrationPlan]] = None,
     mux_fn: Optional[Callable[[Path, Path, Path], Optional[Path]]] = None,
+    vlm_rubric: str = "",
+    cancel_event: Optional[threading.Event] = None,
+    freeze_memory: bool = False,
 ) -> dict[str, Any]:
     """Run the LangGraph self-healing loop and persist scene.py and trace.json."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -541,6 +606,8 @@ def run_pipeline(
         memory_top_k_pos=memory_top_k_pos,
         memory_top_k_neg=memory_top_k_neg,
         memory_min_relevance=memory_min_relevance,
+        cancel_event=cancel_event,
+        freeze_memory=freeze_memory,
     )
 
     initial_state: HarnessState = {
@@ -574,6 +641,8 @@ def run_pipeline(
         "memory_saved_pos": 0,
         "memory_saved_neg": 0,
         "narration_context": narration_context,
+        "target_duration_sec": narration_plan.total_duration_sec if narration_plan else None,
+        "vlm_rubric": vlm_rubric,
     }
 
     config = {"configurable": {"thread_id": thread_id or uuid.uuid4().hex}}

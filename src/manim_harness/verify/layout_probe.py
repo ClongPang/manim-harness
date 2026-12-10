@@ -13,7 +13,7 @@ DEFAULT_FRAME_HALF_H = 3.95
 class LayoutViolation(BaseModel):
     """Single deterministic geometric layout violation."""
 
-    type: Literal["OUT_OF_BOUNDS", "TEXT_OVERLAP"]
+    type: Literal["OUT_OF_BOUNDS", "TEXT_OVERLAP", "TEXT_ON_MOBJECT"]
     step: int
     object_a: str
     object_b: str = ""
@@ -61,21 +61,31 @@ def check_out_of_bounds(
     frame_half_w: float = DEFAULT_FRAME_HALF_W,
     frame_half_h: float = DEFAULT_FRAME_HALF_H,
     margin: float = 0.05,
+    frame_bounds: Optional[tuple[float, float, float, float]] = None,
 ) -> Optional[str]:
     """Return directional shift suggestion if a box exceeds safe frame bounds."""
     xmin, ymin, xmax, ymax = box
-    limit_w = frame_half_w - margin
-    limit_h = frame_half_h - margin
+    if frame_bounds is not None:
+        b_xmin, b_ymin, b_xmax, b_ymax = frame_bounds
+        left_limit = b_xmin + margin
+        right_limit = b_xmax - margin
+        bottom_limit = b_ymin + margin
+        top_limit = b_ymax - margin
+    else:
+        left_limit = -(frame_half_w - margin)
+        right_limit = frame_half_w - margin
+        bottom_limit = -(frame_half_h - margin)
+        top_limit = frame_half_h - margin
 
     shifts: list[str] = []
-    if xmin < -limit_w:
-        shifts.append(f"shift RIGHT by {(-limit_w - xmin):.2f} units")
-    if xmax > limit_w:
-        shifts.append(f"shift LEFT by {(xmax - limit_w):.2f} units")
-    if ymin < -limit_h:
-        shifts.append(f"shift UP by {(-limit_h - ymin):.2f} units")
-    if ymax > limit_h:
-        shifts.append(f"shift DOWN by {(ymax - limit_h):.2f} units")
+    if xmin < left_limit:
+        shifts.append(f"shift RIGHT by {(left_limit - xmin):.2f} units")
+    if xmax > right_limit:
+        shifts.append(f"shift LEFT by {(xmax - right_limit):.2f} units")
+    if ymin < bottom_limit:
+        shifts.append(f"shift UP by {(bottom_limit - ymin):.2f} units")
+    if ymax > top_limit:
+        shifts.append(f"shift DOWN by {(ymax - top_limit):.2f} units")
 
     if not shifts:
         return None
@@ -112,20 +122,33 @@ def analyze_frame_snapshots(
     snapshots: list[dict],
     overlap_threshold: float = 0.15,
     max_reported: int = 6,
+    text_mobject_threshold: float = 0.25,
+    check_text_on_mobject: bool = False,
 ) -> LayoutProbeResult:
-    """Analyze frame bounding-box snapshots for out-of-bounds and text overlap issues."""
+    """Analyze frame bounding-box snapshots for out-of-bounds and overlap issues."""
     violations: list[LayoutViolation] = []
     seen_keys: set[tuple[str, str, str]] = set()
 
     for frame in snapshots:
         step = int(frame.get("step", 0))
         objects = frame.get("objects", [])
+        raw_fb = frame.get("frame_bounds")
+        frame_bounds = (
+            tuple(float(v) for v in raw_fb)
+            if isinstance(raw_fb, (list, tuple)) and len(raw_fb) == 4
+            else None
+        )
+        bounds_label = (
+            f"[{frame_bounds[0]:.1f}, {frame_bounds[2]:.1f}] x [{frame_bounds[1]:.1f}, {frame_bounds[3]:.1f}]"
+            if frame_bounds is not None
+            else "[-7.0, 7.0] x [-3.9, 3.9]"
+        )
         fg_objects = [obj for obj in objects if not obj.get("is_background", False)]
 
         for obj in fg_objects:
             box = tuple(float(v) for v in obj["box"])
             label = str(obj.get("label", "Mobject"))
-            oob_hint = check_out_of_bounds(box)
+            oob_hint = check_out_of_bounds(box, frame_bounds=frame_bounds)
             if oob_hint is not None:
                 key = ("OUT_OF_BOUNDS", label, "")
                 if key not in seen_keys:
@@ -137,7 +160,7 @@ def analyze_frame_snapshots(
                             object_a=label,
                             detail=(
                                 f"`{label}` bounding box {[round(v, 2) for v in box]} "
-                                f"exceeds safe frame [-7.0, 7.0] x [-3.9, 3.9] at animation step {step}."
+                                f"exceeds safe frame {bounds_label} at animation step {step}."
                             ),
                             suggestion=f"Adjust `{label}`: {oob_hint}.",
                         )
@@ -172,6 +195,36 @@ def analyze_frame_snapshots(
                                 suggestion=_suggest_separation(box_a, box_b, label_a, label_b),
                             )
                         )
+
+        if check_text_on_mobject:
+            curve_objects = [
+                obj for obj in fg_objects if not obj.get("is_text", False) and obj.get("is_curve_or_line", False)
+            ]
+            for t_obj in text_objects:
+                t_box = tuple(float(v) for v in t_obj["box"])
+                t_label = str(t_obj.get("label", "Text"))
+                for m_obj in curve_objects:
+                    m_box = tuple(float(v) for v in m_obj["box"])
+                    ratio = compute_overlap_ratio(t_box, m_box)
+                    if ratio > text_mobject_threshold:
+                        m_label = str(m_obj.get("label", "Mobject"))
+                        key = ("TEXT_ON_MOBJECT", t_label, m_label)
+                        if key not in seen_keys:
+                            seen_keys.add(key)
+                            violations.append(
+                                LayoutViolation(
+                                    type="TEXT_ON_MOBJECT",
+                                    step=step,
+                                    object_a=t_label,
+                                    object_b=m_label,
+                                    overlap_ratio=round(ratio, 3),
+                                    detail=(
+                                        f"`{t_label}` overlaps curve/line `{m_label}` by {ratio:.0%} "
+                                        f"at animation step {step}."
+                                    ),
+                                    suggestion=_suggest_separation(m_box, t_box, m_label, t_label),
+                                )
+                            )
 
     if not violations:
         return LayoutProbeResult(
@@ -233,7 +286,35 @@ _TEXT_CLASSES = {{
     "SingleStringMathTex",
 }}
 
-_CONTAINER_CLASSES = {{"VGroup", "Group"}}
+_CONTAINER_CLASSES = {{
+    "VGroup",
+    "Group",
+    "Table",
+    "MathTable",
+    "MobjectTable",
+    "DecimalTable",
+    "IntegerTable",
+    "Matrix",
+    "DecimalMatrix",
+    "IntegerMatrix",
+    "MobjectMatrix",
+    "BraceLabel",
+    "Title",
+    "BulletedList",
+}}
+_CURVE_LINE_CLASSES = {{
+    "Line",
+    "DashedLine",
+    "Arrow",
+    "DoubleArrow",
+    "Vector",
+    "Arc",
+    "CurvedArrow",
+    "ParametricFunction",
+    "FunctionGraph",
+    "ImplicitFunction",
+    "TangentLine",
+}}
 _PROBE_PATH = Path("/work/layout_probe.json")
 _LATEST_SNAPSHOTS: list[dict] = []
 
@@ -247,6 +328,13 @@ def _extract_text_preview(mob) -> str:
                 cleaned = cleaned[:33] + "..."
             return f"{{type(mob).__name__}}({{cleaned!r}})"
     return type(mob).__name__
+
+
+def _has_nested_text(mob) -> bool:
+    for child in getattr(mob, "submobjects", None) or []:
+        if type(child).__name__ in _TEXT_CLASSES or _has_nested_text(child):
+            return True
+    return False
 
 
 def _collect_boxes(mob, out: list[dict], counter: list[int]) -> None:
@@ -279,7 +367,7 @@ def _collect_boxes(mob, out: list[dict], counter: list[int]) -> None:
         return
 
     submobs = getattr(mob, "submobjects", None) or []
-    if cls_name in _CONTAINER_CLASSES and submobs:
+    if submobs and (cls_name in _CONTAINER_CLASSES or _has_nested_text(mob)):
         for child in submobs:
             _collect_boxes(child, out, counter)
         return
@@ -301,11 +389,17 @@ def _collect_boxes(mob, out: list[dict], counter: list[int]) -> None:
         ymin = float(mob.get_bottom()[1])
         ymax = float(mob.get_top()[1])
         counter[0] += 1
+        is_curve = (
+            cls_name in _CURVE_LINE_CLASSES
+            or cls_name.endswith("Line")
+            or cls_name.endswith("Arrow")
+        )
         out.append(
             {{
                 "label": f"{{cls_name}}#{{counter[0]}}",
                 "is_text": False,
                 "is_background": False,
+                "is_curve_or_line": is_curve,
                 "box": [xmin, ymin, xmax, ymax],
             }}
         )
@@ -331,7 +425,17 @@ def _snapshot_scene(scene_obj) -> None:
     for mob in mobs:
         _collect_boxes(mob, objects, counter)
 
-    snapshots.append({{"step": step, "objects": objects}})
+    snap = {{"step": step, "objects": objects}}
+    cam_frame = getattr(getattr(scene_obj, "camera", None), "frame", None)
+    if not is_3d and cam_frame is not None:
+        try:
+            cx, cy = float(cam_frame.get_center()[0]), float(cam_frame.get_center()[1])
+            fw, fh = float(cam_frame.width), float(cam_frame.height)
+            if fw > 0.1 and fh > 0.1:
+                snap["frame_bounds"] = [cx - fw * 0.5, cy - fh * 0.5, cx + fw * 0.5, cy + fh * 0.5]
+        except Exception:
+            pass
+    snapshots.append(snap)
     _LATEST_SNAPSHOTS.clear()
     _LATEST_SNAPSHOTS.extend(snapshots)
 

@@ -1,4 +1,5 @@
-FROM manimcommunity/manim:stable
+ARG MANIM_VERSION=v0.22.1
+FROM manimcommunity/manim:${MANIM_VERSION}
 
 WORKDIR /work
 

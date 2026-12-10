@@ -133,7 +133,7 @@ class DemoScene(Scene):
         final_vlm_score=None,
         status="failed_max_retries",
     )
-    assert pos_fail == [] and neg_fail == []
+    assert pos_fail == [] and len(neg_fail) == 2
 
 
 def test_prune_stale_and_clear(tmp_path: Path) -> None:
@@ -231,3 +231,66 @@ def test_extract_lessons_strips_boilerplate_and_manim_log_noise() -> None:
     assert "Deterministic geometry layout probe" not in by_type["LAYOUT_OOB"]
     assert "shift LEFT" in by_type["LAYOUT_OOB"]
     assert by_type["RENDER_ERROR"].startswith("TypeError: Axes.plot()")
+
+
+def test_chinese_bilingual_memory_retrieval(tmp_path: Path) -> None:
+    bank = DualChannelMemoryBank(tmp_path / "mem_zh.db")
+    bank.add_positive(
+        topic="用动画讲解梯度下降在二次函数上的收敛过程",
+        pattern="使用 ValueTracker 和 always_redraw 绘制切线与滚落点",
+        code_snippet="tracker = ValueTracker(3.0)",
+        score=9,
+    )
+    bank.add_negative(
+        topic="梯度下降收敛",
+        error_type="LAYOUT_OVERLAP",
+        lesson="切线斜率公式标签需要放在坐标轴右上角避免遮挡曲线",
+    )
+
+    hit = bank.retrieve("讲解梯度下降收敛与切线斜率变化", top_k_pos=1, top_k_neg=1)
+    assert len(hit.positives) == 1
+    assert len(hit.negatives) == 1
+    assert "ValueTracker" in hit.positives[0].rule_or_pattern
+
+    miss = bank.retrieve("可视化冒泡排序数组元素交换过程")
+    assert miss.positives == []
+    assert miss.negatives == []
+
+
+def test_compact_snippet_skips_boilerplate_headers() -> None:
+    from manim_harness.memory.episodic_memory import _compact_snippet
+
+    code = """from manim import *
+
+class DemoScene(Scene):
+    def construct(self):
+        title = Text("Intro").to_edge(UP)
+        ax = Axes(x_range=[-2, 2, 1])
+        eq = MathTex(r"y = x^2").next_to(ax, DOWN)
+        g = VGroup(ax, eq).arrange(DOWN, buff=0.4)
+        self.play(Write(title), Create(g))
+"""
+    snippet = _compact_snippet(code)
+    assert "from manim" not in snippet
+    assert "class DemoScene" not in snippet
+    assert ".to_edge(UP)" in snippet
+    assert ".next_to(ax, DOWN)" in snippet
+
+
+def test_retrieve_read_only_does_not_increment_hits(tmp_path: Path) -> None:
+    bank = DualChannelMemoryBank(tmp_path / "mem_ro.db")
+    bank.add_positive(
+        topic="gradient descent parabola",
+        pattern="Use ValueTracker with TangentLine",
+        code_snippet="tracker = ValueTracker(3.0)",
+        score=9,
+    )
+    assert bank.stats()["total_hits"] == 0
+
+    ro_res = bank.retrieve("gradient descent parabola", read_only=True)
+    assert len(ro_res.positives) == 1
+    assert bank.stats()["total_hits"] == 0
+
+    rw_res = bank.retrieve("gradient descent parabola", read_only=False)
+    assert len(rw_res.positives) == 1
+    assert bank.stats()["total_hits"] == 1

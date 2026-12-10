@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -35,6 +36,7 @@ class SandboxConfig(BaseModel):
     pids_limit: int = 128
     quality: str = "ql"
     network_disabled: bool = True
+    read_only_rootfs: bool = True
     enable_layout_probe: bool = False
 
 
@@ -179,6 +181,18 @@ class DockerSandboxRunner:
         ]
         if self.config.network_disabled:
             cmd.append("--network=none")
+        if self.config.read_only_rootfs:
+            cmd.extend(
+                [
+                    "--read-only",
+                    "--tmpfs",
+                    "/tmp:rw,nosuid,size=256m",
+                    "-e",
+                    "XDG_CACHE_HOME=/tmp/.cache",
+                    "-e",
+                    "MPLCONFIGDIR=/tmp/.mpl",
+                ]
+            )
         cmd.extend(
             [
                 f"--memory={self.config.memory_limit}",
@@ -214,12 +228,112 @@ class DockerSandboxRunner:
         except (FileNotFoundError, subprocess.TimeoutExpired):
             pass
 
+    def _execute_command(
+        self,
+        cmd: list[str],
+        container_name: str,
+        cancel_event: Optional[threading.Event],
+        start: float,
+    ) -> tuple[Optional[subprocess.CompletedProcess[str]], Optional[SandboxResult]]:
+        """Run docker command, polling for cancellation when `cancel_event` is provided."""
+        if cancel_event is None:
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=self.config.timeout_seconds,
+                    check=False,
+                )
+                return proc, None
+            except subprocess.TimeoutExpired as exc:
+                self._force_remove_container(container_name)
+                duration = round(time.monotonic() - start, 3)
+                stdout = exc.stdout if isinstance(exc.stdout, str) else ""
+                stderr = exc.stderr if isinstance(exc.stderr, str) else ""
+                return None, SandboxResult(
+                    success=False,
+                    exit_code=-1,
+                    timed_out=True,
+                    stdout=stdout,
+                    stderr=stderr,
+                    error_summary=(
+                        f"Sandbox execution timed out after {self.config.timeout_seconds}s "
+                        f"and container {container_name} was forcefully removed."
+                    ),
+                    duration_seconds=duration,
+                    command=cmd,
+                )
+
+        if cancel_event.is_set():
+            return None, SandboxResult(
+                success=False,
+                exit_code=-2,
+                timed_out=False,
+                error_summary="Sandbox execution cancelled before start.",
+                duration_seconds=0.0,
+                command=cmd,
+            )
+
+        popen_proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        while popen_proc.poll() is None:
+            if cancel_event.is_set():
+                self._force_remove_container(container_name)
+                popen_proc.kill()
+                stdout, stderr = popen_proc.communicate()
+                return None, SandboxResult(
+                    success=False,
+                    exit_code=-2,
+                    timed_out=False,
+                    stdout=stdout or "",
+                    stderr=stderr or "",
+                    error_summary=(
+                        f"Sandbox execution cancelled and container {container_name} "
+                        "was forcefully removed."
+                    ),
+                    duration_seconds=round(time.monotonic() - start, 3),
+                    command=cmd,
+                )
+            if time.monotonic() - start >= self.config.timeout_seconds:
+                self._force_remove_container(container_name)
+                popen_proc.kill()
+                stdout, stderr = popen_proc.communicate()
+                return None, SandboxResult(
+                    success=False,
+                    exit_code=-1,
+                    timed_out=True,
+                    stdout=stdout or "",
+                    stderr=stderr or "",
+                    error_summary=(
+                        f"Sandbox execution timed out after {self.config.timeout_seconds}s "
+                        f"and container {container_name} was forcefully removed."
+                    ),
+                    duration_seconds=round(time.monotonic() - start, 3),
+                    command=cmd,
+                )
+            time.sleep(0.2)
+
+        stdout, stderr = popen_proc.communicate()
+        completed = subprocess.CompletedProcess(
+            args=cmd,
+            returncode=popen_proc.returncode,
+            stdout=stdout or "",
+            stderr=stderr or "",
+        )
+        return completed, None
+
     def run(
         self,
         code: str,
         output_dir: Path,
         scene_name: Optional[str] = None,
         enable_layout_probe: Optional[bool] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> SandboxResult:
         """Write code to an isolated temp directory and execute it in Docker."""
         resolved_scene = scene_name or extract_scene_name(code)
@@ -261,32 +375,10 @@ class DockerSandboxRunner:
                 script_filename=script_filename,
             )
 
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=self.config.timeout_seconds,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired as exc:
-                self._force_remove_container(container_name)
-                duration = round(time.monotonic() - start, 3)
-                stdout = exc.stdout if isinstance(exc.stdout, str) else ""
-                stderr = exc.stderr if isinstance(exc.stderr, str) else ""
-                return SandboxResult(
-                    success=False,
-                    exit_code=-1,
-                    timed_out=True,
-                    stdout=stdout,
-                    stderr=stderr,
-                    error_summary=(
-                        f"Sandbox execution timed out after {self.config.timeout_seconds}s "
-                        f"and container {container_name} was forcefully removed."
-                    ),
-                    duration_seconds=duration,
-                    command=cmd,
-                )
+            proc, early_result = self._execute_command(cmd, container_name, cancel_event, start)
+            if early_result is not None:
+                return early_result
+            assert proc is not None
 
             duration = round(time.monotonic() - start, 3)
             if proc.returncode != 0:

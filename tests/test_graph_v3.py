@@ -224,3 +224,97 @@ def test_litellm_client_retries_transient_connection_error(monkeypatch) -> None:
     with pytest.raises(RuntimeError, match="Insufficient Balance"):
         client.complete([{"role": "user", "content": "hi"}], "deepseek/deepseek-flash")
     assert balance_calls == 1
+
+
+def test_fix_node_includes_prior_attempt_history_and_failed_run_saves_m_minus(tmp_path: Path) -> None:
+    bank = DualChannelMemoryBank(tmp_path / "memory.db")
+    llm = FakeLLMClient([(CLEAN_CODE, 50, 20), (CLEAN_CODE, 60, 20), (CLEAN_CODE, 70, 20)])
+    runner = MagicMock()
+    runner.run.side_effect = [
+        SandboxResult(
+            success=False,
+            exit_code=1,
+            error_summary="ValueError: bad x_range",
+            duration_seconds=1.0,
+        ),
+        SandboxResult(
+            success=False,
+            exit_code=1,
+            error_summary="TypeError: missing arg",
+            duration_seconds=1.0,
+        ),
+        SandboxResult(
+            success=False,
+            exit_code=1,
+            error_summary="RuntimeError: still broken",
+            duration_seconds=1.0,
+        ),
+    ]
+
+    state = run_pipeline(
+        prompt="Plot gradient descent convergence",
+        output_dir=tmp_path / "fail_run",
+        runner=runner,
+        llm_client=llm,
+        memory_bank=bank,
+        max_retries=3,
+        enable_precheck=True,
+        enable_layout_probe=False,
+        enable_vlm_review=False,
+        enable_memory=True,
+    )
+
+    assert state["status"] == "failed_max_retries"
+    assert state["memory_saved_pos"] == 0
+    assert state["memory_saved_neg"] == 3
+    assert bank.stats()["positive_count"] == 0
+    assert bank.stats()["negative_count"] == 3
+
+    # Third LLM call (attempt 3 fix) should include attempt 1 failure in prior history
+    second_fix_prompt = llm.calls[2][1]["content"]
+    assert "Previous failed attempts (do NOT regress earlier fixes):" in second_fix_prompt
+    assert "ValueError: bad x_range" in second_fix_prompt
+
+
+def test_v3_freeze_memory_reads_without_mutating_bank(tmp_path: Path) -> None:
+    bank = DualChannelMemoryBank(tmp_path / "frozen.db")
+    bank.add_positive(
+        topic="gradient descent on x squared",
+        pattern="Use ValueTracker with always_redraw tangent",
+        code_snippet="tracker = ValueTracker(3.0)",
+        score=9,
+    )
+    before_stats = bank.stats()
+
+    llm = FakeLLMClient([(CLEAN_CODE, 80, 30)])
+    runner = MagicMock()
+    video = tmp_path / "DemoScene.mp4"
+    runner.run.return_value = SandboxResult(
+        success=True,
+        exit_code=0,
+        video_path=video,
+        duration_seconds=1.0,
+        layout_probe=LayoutProbeResult(passed=True, frames_checked=1, violations=[]),
+    )
+    vlm = MagicMock()
+    vlm.review.return_value = VLMReviewResult(passed=True, score=9)
+
+    state = run_pipeline(
+        prompt="Animate gradient descent on x squared",
+        output_dir=tmp_path / "heldout",
+        runner=runner,
+        llm_client=llm,
+        vlm_reviewer=vlm,
+        memory_bank=bank,
+        enable_precheck=True,
+        enable_layout_probe=True,
+        enable_vlm_review=True,
+        enable_memory=True,
+        freeze_memory=True,
+    )
+
+    assert state["status"] == "succeeded"
+    assert state["memory_pos_hits"] == 1
+    assert state["memory_saved_pos"] == 0
+    assert state["memory_saved_neg"] == 0
+    assert bank.stats() == before_stats

@@ -135,3 +135,25 @@ class CleanScene(Scene):
     if real_scene.exists():
         real_res = checker.check(real_scene.read_text(encoding="utf-8"))
         assert real_res.passed is True, real_res.formatted_feedback
+
+
+def test_catches_unknown_method_on_known_class_and_latex_braces() -> None:
+    checker = ManimASTPrechecker()
+    code = r"""
+from manim import *
+
+class BadMethodsAndLatex(InteractiveScene):
+    def construct(self):
+        ax = Axes().to_edge(DOWN)
+        curve = ax.plot_curv(lambda x: x**2)
+        eq = MathTex(r"\frac{a}{b")
+        self.play(Create(ax), Create(curve), Write(eq))
+"""
+    res = checker.check(code)
+    assert res.passed is False
+    codes = {i.code for i in res.issues}
+    assert "DEPRECATED_API" in codes
+    assert "UNKNOWN_METHOD" in codes
+    assert "LATEX_SYNTAX" in codes
+    method_issue = next(i for i in res.issues if i.code == "UNKNOWN_METHOD")
+    assert "plot" in method_issue.suggestion

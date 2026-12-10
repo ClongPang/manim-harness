@@ -14,6 +14,14 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 _TOKEN_RE = re.compile(r"[a-z0-9_]{2,}")
+_CJK_SEQ_RE = re.compile(r"[\u4e00-\u9fff]+")
+
+_CJK_STOPWORDS = frozenset(
+    {
+        "的", "了", "和", "与", "在", "用", "将", "把", "是", "对", "中", "上", "下",
+        "动画", "演示", "讲解", "展示", "一个", "过程", "实现", "绘制", "可视化",
+    }
+)
 
 _STOPWORDS = frozenset(
     {
@@ -88,11 +96,26 @@ class RetrievedMemories(BaseModel):
     formatted_context: str = ""
 
 
+def _extract_terms(text: str) -> list[str]:
+    terms: list[str] = [t for t in _TOKEN_RE.findall(text.lower()) if t not in _STOPWORDS]
+    for run in _CJK_SEQ_RE.findall(text):
+        if len(run) == 1:
+            if run not in _CJK_STOPWORDS:
+                terms.append(run)
+            continue
+        for idx in range(len(run) - 1):
+            gram = run[idx : idx + 2]
+            if gram not in _CJK_STOPWORDS:
+                terms.append(gram)
+    return terms
+
+
 def _tokenize_with_bigrams(text: str) -> Counter[str]:
-    tokens = [t for t in _TOKEN_RE.findall(text.lower()) if t not in _STOPWORDS]
-    counts: Counter[str] = Counter(tokens)
-    for idx in range(len(tokens) - 1):
-        counts[f"{tokens[idx]}_{tokens[idx + 1]}"] += 1
+    terms = _extract_terms(text)
+    counts: Counter[str] = Counter(terms)
+    ascii_tokens = [t for t in _TOKEN_RE.findall(text.lower()) if t not in _STOPWORDS]
+    for idx in range(len(ascii_tokens) - 1):
+        counts[f"{ascii_tokens[idx]}_{ascii_tokens[idx + 1]}"] += 1
     return counts
 
 
@@ -113,9 +136,7 @@ def _cosine_similarity(vec_a: Counter[str], vec_b: Counter[str]) -> float:
 def _safe_fts_query(query: str) -> str:
     tokens = []
     seen: set[str] = set()
-    for tok in _TOKEN_RE.findall(query.lower()):
-        if tok in _STOPWORDS:
-            continue
+    for tok in _extract_terms(query):
         if tok not in seen:
             seen.add(tok)
             tokens.append(f'"{tok}"')
@@ -141,9 +162,54 @@ def _summarize_manim_apis(code: str) -> list[str]:
     return found[:8]
 
 
-def _compact_snippet(code: str, max_lines: int = 12, max_chars: int = 400) -> str:
-    lines = [line.rstrip() for line in code.strip().splitlines() if line.strip()]
-    joined = "\n".join(lines[:max_lines])
+_LAYOUT_PRIORITY_MARKERS = (
+    ".next_to",
+    ".to_edge",
+    ".to_corner",
+    ".arrange",
+    ".shift",
+    ".move_to",
+    ".align_to",
+    "Axes",
+    "NumberPlane",
+    "ThreeDAxes",
+    "VGroup",
+    "ValueTracker",
+    "always_redraw",
+    "MathTex",
+    "Transform",
+    "set_camera_orientation",
+    "add_fixed_in_frame_mobjects",
+)
+
+
+def _compact_snippet(code: str, max_lines: int = 14, max_chars: int = 520) -> str:
+    all_lines = code.splitlines()
+    body_lines: list[str] = []
+    try:
+        tree = ast.parse(code)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == "construct" and node.body:
+                start = node.body[0].lineno - 1
+                end = getattr(node, "end_lineno", len(all_lines))
+                body_lines = [ln.strip() for ln in all_lines[start:end] if ln.strip()]
+                break
+    except SyntaxError:
+        pass
+
+    if not body_lines:
+        body_lines = [
+            ln.strip()
+            for ln in all_lines
+            if ln.strip()
+            and not ln.lstrip().startswith(("from manim", "import ", "class ", "def construct"))
+        ]
+
+    prioritized = [
+        ln for ln in body_lines if any(marker in ln for marker in _LAYOUT_PRIORITY_MARKERS)
+    ]
+    chosen = prioritized[:max_lines] if len(prioritized) >= 4 else body_lines[:max_lines]
+    joined = "\n".join(chosen)
     if len(joined) > max_chars:
         return joined[: max_chars - 3] + "..."
     return joined
@@ -234,14 +300,11 @@ def extract_lessons_from_trace(
     status: str,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Deterministically extract M+ positive patterns and M- pitfalls from a completed run."""
-    if status != "succeeded":
-        return [], []
-
     positives: list[dict[str, Any]] = []
     negatives: list[dict[str, Any]] = []
     topic = " ".join(prompt.strip().split())[:140]
 
-    if final_vlm_score is None or final_vlm_score >= 8:
+    if status == "succeeded" and (final_vlm_score is None or final_vlm_score >= 8):
         apis = _summarize_manim_apis(final_code)
         api_desc = ", ".join(apis) if apis else "clean Scene layout"
         positives.append(
@@ -459,6 +522,7 @@ class DualChannelMemoryBank:
         top_k_neg: int = 3,
         min_relevance: float = 0.25,
         snippet_min_relevance: float = 0.45,
+        read_only: bool = False,
     ) -> RetrievedMemories:
         """Hybrid retrieve relevant M+/M- entries gated by `min_relevance`."""
         with self._connect() as conn:
@@ -472,7 +536,7 @@ class DualChannelMemoryBank:
             positives = [e for _, e in pos_pairs]
             negatives = [e for _, e in neg_pairs]
             returned_ids = [e.id for e in positives] + [e.id for e in negatives]
-            if returned_ids:
+            if returned_ids and not read_only:
                 placeholders = ",".join("?" for _ in returned_ids)
                 conn.execute(
                     f"UPDATE memories SET hits = hits + 1 WHERE id IN ({placeholders})",

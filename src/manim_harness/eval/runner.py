@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -22,6 +23,37 @@ class BenchmarkTask(BaseModel):
     category: str
     prompt: str
     expected_concepts: list[str] = Field(default_factory=list)
+    source: Optional[str] = None
+    source_type: Optional[str] = None
+    scene_name: Optional[str] = None
+    reference_code: Optional[str] = None
+    title: Optional[str] = None
+    pedagogical_intent: Optional[str] = None
+    required_visual_events: list[str] = Field(default_factory=list)
+    coverage_requirements: list[str] = Field(default_factory=list)
+    common_failure_modes: list[str] = Field(default_factory=list)
+    version_conflict_notes: list[str] = Field(default_factory=list)
+
+    def format_vlm_rubric(self) -> str:
+        """Format task-specific rubric text for the VLM reviewer (empty if none defined)."""
+        if not (
+            self.pedagogical_intent
+            or self.required_visual_events
+            or self.coverage_requirements
+            or self.common_failure_modes
+        ):
+            return ""
+        parts: list[str] = []
+        if self.pedagogical_intent:
+            parts.append(f"Pedagogical intent: {self.pedagogical_intent}")
+        for header, items in (
+            ("Required visual events:", self.required_visual_events),
+            ("Coverage requirements:", self.coverage_requirements),
+            ("Common failure modes to penalize:", self.common_failure_modes),
+        ):
+            if items:
+                parts.append(header + "\n" + "\n".join(f"- {i}" for i in items))
+        return "\n\n".join(parts)
 
 
 class TaskEvalResult(BaseModel):
@@ -75,20 +107,71 @@ class EvalSummary(BaseModel):
     total_completion_tokens: int
     render_pass_rate: Optional[float] = None
     visual_pass_rate: Optional[float] = None
+    benchmark_name: Optional[str] = None
+    judge_model: Optional[str] = None
+    memory_frozen: Optional[bool] = None
+    memory_entries_at_start: Optional[int] = None
     results: list[TaskEvalResult] = Field(default_factory=list)
+
+
+class TaskJudgeResult(BaseModel):
+    """External unified VLM judge outcome for a single task."""
+
+    task_id: str
+    render_passed: bool = False
+    visual_passed: bool = False
+    vlm_score: int = 0
+    reason: str = ""
+
+
+class VariantJudgeSummary(BaseModel):
+    """Cached external VLM judge summary stored in judge.json (separate from summary.json)."""
+
+    variant: str
+    judge_model: Optional[str] = None
+    total_tasks: int
+    render_pass_count: int
+    visual_pass_count: int
+    render_pass_rate: float
+    visual_pass_rate: float
+    avg_vlm_score: float
+    results: list[TaskJudgeResult] = Field(default_factory=list)
+
+
+def wilson_ci(successes: int, total: int, z: float = 1.96) -> tuple[float, float]:
+    """Compute Wilson score confidence interval (lo, hi) in [0.0, 1.0]."""
+    if total <= 0:
+        return 0.0, 0.0
+    p = max(0.0, min(1.0, successes / total))
+    z2 = z * z
+    denom = 1.0 + z2 / total
+    center = (p + z2 / (2.0 * total)) / denom
+    half = (z * math.sqrt((p * (1.0 - p) + z2 / (4.0 * total)) / total)) / denom
+    return round(max(0.0, center - half), 4), round(min(1.0, center + half), 4)
 
 
 def load_benchmark(
     path: Path,
     limit: Optional[int] = None,
     difficulties: Optional[list[str]] = None,
+    categories: Optional[list[str]] = None,
+    offset: int = 0,
+    task_ids: Optional[list[str]] = None,
 ) -> list[BenchmarkTask]:
-    """Load benchmark tasks from JSON with optional difficulty and count filters."""
+    """Load benchmark tasks from JSON with difficulty/category/id/offset/count filters."""
     raw = json.loads(path.read_text(encoding="utf-8"))
     tasks = [BenchmarkTask.model_validate(item) for item in raw]
     if difficulties:
         allowed = {d.strip().lower() for d in difficulties if d.strip()}
         tasks = [t for t in tasks if t.difficulty.lower() in allowed]
+    if categories:
+        allowed_cats = {c.strip().lower() for c in categories if c.strip()}
+        tasks = [t for t in tasks if t.category.lower() in allowed_cats]
+    if task_ids:
+        wanted = {i.strip() for i in task_ids if i.strip()}
+        tasks = [t for t in tasks if t.id in wanted]
+    if offset > 0:
+        tasks = tasks[offset:]
     if limit is not None and limit >= 0:
         tasks = tasks[:limit]
     return tasks
@@ -146,23 +229,29 @@ def effective_render_pass_stats(summary: EvalSummary) -> tuple[int, int, float]:
 
 
 def effective_visual_pass_stats(summary: EvalSummary) -> Optional[tuple[int, int, float]]:
-    """Compute (passed_count, graded_total, rate) for unified VLM visual quality."""
-    graded: list[bool] = []
-    for r in summary.results:
-        vp = (
+    """Compute (passed_count, total_tasks, rate) with denominator locked to all N tasks."""
+    total = summary.total_tasks or len(summary.results)
+    if not summary.results:
+        if summary.visual_pass_rate is not None:
+            return round(summary.visual_pass_rate * total), total, summary.visual_pass_rate
+        return None
+    has_any_grade = any(
+        r.visual_passed is not None or r.vlm_score is not None for r in summary.results
+    )
+    if not has_any_grade:
+        if summary.visual_pass_rate is not None:
+            return round(summary.visual_pass_rate * total), total, summary.visual_pass_rate
+        return None
+    cnt = sum(
+        1
+        for r in summary.results
+        if (
             r.visual_passed
             if r.visual_passed is not None
-            else (r.passed if r.vlm_score is not None else None)
+            else (r.passed if r.vlm_score is not None else False)
         )
-        if vp is not None:
-            graded.append(vp)
-    if not graded:
-        if summary.visual_pass_rate is not None:
-            total = summary.total_tasks or 1
-            return round(summary.visual_pass_rate * total), summary.total_tasks, summary.visual_pass_rate
-        return None
-    cnt = sum(1 for v in graded if v)
-    return cnt, len(graded), round(cnt / len(graded), 4)
+    )
+    return cnt, total, round(cnt / (total or 1), 4)
 
 
 def _refresh_summary_aggregates(summary: EvalSummary) -> None:
@@ -174,64 +263,183 @@ def _refresh_summary_aggregates(summary: EvalSummary) -> None:
     summary.avg_vlm_score = round(sum(vlm_scores) / len(vlm_scores), 2) if vlm_scores else None
 
 
+def load_variant_judge(eval_dir: Path, variant: str) -> Optional[VariantJudgeSummary]:
+    """Load cached external judge.json for a variant if present."""
+    judge_path = eval_dir / variant / "judge.json"
+    if judge_path.exists():
+        return VariantJudgeSummary.model_validate_json(judge_path.read_text(encoding="utf-8"))
+    return None
+
+
+def _apply_variant_judge(summary: EvalSummary, judge: VariantJudgeSummary) -> EvalSummary:
+    """Overlay external judge.json metrics onto an in-memory EvalSummary without altering raw run fields."""
+    by_id = {j.task_id: j for j in judge.results}
+    for r in summary.results:
+        j = by_id.get(r.task_id)
+        if j is not None:
+            r.render_passed = j.render_passed
+            r.visual_passed = j.visual_passed
+            r.vlm_score = j.vlm_score
+    summary.judge_model = judge.judge_model
+    summary.render_pass_rate = judge.render_pass_rate
+    summary.visual_pass_rate = judge.visual_pass_rate
+    summary.avg_vlm_score = judge.avg_vlm_score
+    return summary
+
+
 def grade_summary_with_vlm(
     summary: EvalSummary,
     tasks_by_id: dict[str, BenchmarkTask],
     vlm_reviewer: VLMVisualReviewer,
     eval_dir: Path,
     force: bool = False,
+    judge_model: Optional[str] = None,
 ) -> EvalSummary:
-    """Offline VLM grading for ungraded videos (e.g., v0/v1 baselines) without altering pipeline outcomes."""
-    for r in summary.results:
-        if r.render_passed is None:
-            r.render_passed = bool(r.video_path) and r.status != "error"
-        if r.vlm_score is not None and not force:
-            if r.visual_passed is None:
-                r.visual_passed = r.passed
+    """Offline unified VLM grading saved to judge.json without overwriting raw summary.json."""
+    graded_summary = summary.model_copy(deep=True)
+    existing_judge = None if force else load_variant_judge(eval_dir, graded_summary.variant)
+    existing_by_id = {j.task_id: j for j in existing_judge.results} if existing_judge else {}
+
+    judge_results: list[TaskJudgeResult] = []
+    for r in graded_summary.results:
+        if r.status == "error":
+            r.render_passed = False
+            judge_results.append(
+                TaskJudgeResult(
+                    task_id=r.task_id,
+                    render_passed=False,
+                    visual_passed=False,
+                    vlm_score=0,
+                    reason="Task infrastructure error",
+                )
+            )
             continue
-        if not r.video_path or r.status == "error":
-            r.visual_passed = False
+
+        cached = existing_by_id.get(r.task_id)
+        if cached is not None and not force:
+            judge_results.append(cached)
+            continue
+
+        if r.vlm_score is not None and not force:
+            vp = r.visual_passed if r.visual_passed is not None else r.passed
+            render_ok = (
+                r.render_passed
+                if r.render_passed is not None
+                else (bool(r.video_path) or r.passed)
+            )
+            judge_results.append(
+                TaskJudgeResult(
+                    task_id=r.task_id,
+                    render_passed=render_ok,
+                    visual_passed=bool(vp),
+                    vlm_score=int(r.vlm_score),
+                )
+            )
+            continue
+
+        if not r.video_path:
+            r.render_passed = False
+            judge_results.append(
+                TaskJudgeResult(
+                    task_id=r.task_id,
+                    render_passed=False,
+                    visual_passed=False,
+                    vlm_score=0,
+                    reason="No rendered video",
+                )
+            )
             continue
 
         candidates = [
             Path(r.video_path),
             eval_dir.parent / r.video_path,
-            eval_dir / summary.variant / r.task_id / Path(r.video_path).name,
+            eval_dir / graded_summary.variant / r.task_id / Path(r.video_path).name,
         ]
         resolved_vp = next((p for p in candidates if p.is_file()), None)
         if resolved_vp is None:
+            judge_results.append(
+                TaskJudgeResult(
+                    task_id=r.task_id,
+                    render_passed=False,
+                    visual_passed=False,
+                    vlm_score=0,
+                    reason="Video file missing on disk",
+                )
+            )
             continue
 
         task = tasks_by_id.get(r.task_id)
         prompt = task.prompt if task is not None else r.task_id
+        rubric = task.format_vlm_rubric() if task is not None else ""
+        extra: dict[str, Any] = {"rubric": rubric} if rubric else {}
         review = vlm_reviewer.review(
             prompt=prompt,
             video_path=resolved_vp,
             output_dir=resolved_vp.parent,
+            **extra,
         )
         if not review.skipped:
-            r.vlm_score = review.score
-            r.visual_passed = review.passed
+            judge_results.append(
+                TaskJudgeResult(
+                    task_id=r.task_id,
+                    render_passed=True,
+                    visual_passed=bool(review.passed),
+                    vlm_score=int(review.score),
+                    reason=getattr(review, "feedback", "") or "",
+                )
+            )
+        else:
+            judge_results.append(
+                TaskJudgeResult(
+                    task_id=r.task_id,
+                    render_passed=True,
+                    visual_passed=False,
+                    vlm_score=0,
+                    reason="VLM review skipped",
+                )
+            )
 
-    _refresh_summary_aggregates(summary)
-    variant_dir = eval_dir / summary.variant
+    total = graded_summary.total_tasks or len(graded_summary.results)
+    denom = total or 1
+    raw_judge = judge_model if judge_model is not None else getattr(vlm_reviewer, "model", None)
+    resolved_judge = raw_judge.strip() if isinstance(raw_judge, str) and raw_judge.strip() else None
+    render_pass_count = sum(1 for j in judge_results if j.render_passed)
+    visual_pass_count = sum(1 for j in judge_results if j.visual_passed)
+    judge_summary = VariantJudgeSummary(
+        variant=graded_summary.variant,
+        judge_model=resolved_judge,
+        total_tasks=total,
+        render_pass_count=render_pass_count,
+        visual_pass_count=visual_pass_count,
+        render_pass_rate=round(render_pass_count / denom, 4),
+        visual_pass_rate=round(visual_pass_count / denom, 4),
+        avg_vlm_score=round(sum(j.vlm_score for j in judge_results) / denom, 2),
+        results=judge_results,
+    )
+
+    variant_dir = eval_dir / graded_summary.variant
     variant_dir.mkdir(parents=True, exist_ok=True)
-    (variant_dir / "summary.json").write_text(summary.model_dump_json(indent=2), encoding="utf-8")
-    (variant_dir / "report.md").write_text(_render_single_variant_markdown(summary), encoding="utf-8")
-    return summary
+    (variant_dir / "judge.json").write_text(judge_summary.model_dump_json(indent=2), encoding="utf-8")
+    _apply_variant_judge(graded_summary, judge_summary)
+    (variant_dir / "report.md").write_text(_render_single_variant_markdown(graded_summary), encoding="utf-8")
+    return graded_summary
 
 
 def load_eval_summaries(
     eval_dir: Path,
     variants: Optional[list[str]] = None,
 ) -> list[EvalSummary]:
-    """Load persisted variant summary.json files in ordered sequence."""
+    """Load persisted variant summary.json files and overlay cached judge.json when available."""
     order = variants or ["v0", "v1", "v2", "v3"]
     summaries: list[EvalSummary] = []
     for variant in order:
         summary_path = eval_dir / variant / "summary.json"
         if summary_path.exists():
-            summaries.append(EvalSummary.model_validate_json(summary_path.read_text(encoding="utf-8")))
+            summary = EvalSummary.model_validate_json(summary_path.read_text(encoding="utf-8"))
+            judge = load_variant_judge(eval_dir, variant)
+            if judge is not None:
+                _apply_variant_judge(summary, judge)
+            summaries.append(summary)
     return summaries
 
 
@@ -267,12 +475,52 @@ def render_ablation_markdown(summaries: list[EvalSummary]) -> str:
         f"- **Model**: `{last.model}`",
         f"- **Variants**: {', '.join(headers)}",
         f"- **Tasks per Variant**: {', '.join(f'{s.variant.upper()}={s.total_tasks}' for s in summaries)}",
-        "",
-        "## Overall Comparison",
-        "",
-        "| " + " | ".join(col_headers) + " |",
-        "| --- | " + " | ".join("---:" for _ in col_headers[1:]) + " |",
     ]
+    bench_name = next((s.benchmark_name for s in reversed(summaries) if s.benchmark_name), None)
+    if bench_name:
+        lines.append(f"- **Benchmark**: `{bench_name}`")
+    judge_name = next((s.judge_model for s in reversed(summaries) if s.judge_model), None)
+    if judge_name:
+        lines.append(f"- **Visual Judge**: `{judge_name}`")
+    mem_snap = next((s for s in reversed(summaries) if s.memory_frozen is not None), None)
+    if mem_snap is not None:
+        lines.append(
+            f"- **Memory Snapshot ({mem_snap.variant.upper()})**: "
+            f"frozen={mem_snap.memory_frozen}, entries_at_start={mem_snap.memory_entries_at_start}"
+        )
+
+    err_counts = [sum(1 for r in s.results if r.status == "error") for s in summaries]
+    if any(c > 0 for c in err_counts):
+        err_desc = ", ".join(
+            f"{s.variant.upper()}={c}" for s, c in zip(summaries, err_counts) if c > 0
+        )
+        lines.extend(
+            [
+                "",
+                f"> [!WARNING] Infra errors detected ({err_desc}). Failed tasks count as 0 in the locked N={last.total_tasks} denominator.",
+            ]
+        )
+    judge_labels = [s.judge_model or "ungraded/in-loop" for s in summaries]
+    if len(set(judge_labels)) > 1:
+        judge_desc = ", ".join(
+            f"{s.variant.upper()}=`{lbl}`" for s, lbl in zip(summaries, judge_labels)
+        )
+        lines.extend(
+            [
+                "",
+                f"> [!WARNING] Mixed visual judges across variants ({judge_desc}). Run `manim-harness report --out <dir> --grade-all --judge-model <model>` for a strictly aligned comparison.",
+            ]
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Unified Comparison (Denominator = N)",
+            "",
+            "| " + " | ".join(col_headers) + " |",
+            "| --- | " + " | ".join("---:" for _ in col_headers[1:]) + " |",
+        ]
+    )
 
     def _add_metric_row(name: str, values: list[str], delta: str = "") -> None:
         row = [name, *values]
@@ -281,7 +529,7 @@ def render_ablation_markdown(summaries: list[EvalSummary]) -> str:
         lines.append("| " + " | ".join(row) + " |")
 
     _add_metric_row(
-        "Render Pass Rate",
+        "Render Pass",
         [
             f"{c}/{t} ({r:.1%})"
             for c, t, r in (effective_render_pass_stats(s) for s in summaries)
@@ -294,7 +542,7 @@ def render_ablation_markdown(summaries: list[EvalSummary]) -> str:
     first_vis = effective_visual_pass_stats(first)
     last_vis = effective_visual_pass_stats(last)
     _add_metric_row(
-        "Visual Pass Rate",
+        "Visual Pass",
         [
             f"{v[0]}/{v[1]} ({v[2]:.1%})" if v is not None else "N/A"
             for v in (effective_visual_pass_stats(s) for s in summaries)
@@ -304,17 +552,55 @@ def render_ablation_markdown(summaries: list[EvalSummary]) -> str:
         else "N/A",
     )
     _add_metric_row(
-        "Avg VLM Score",
+        "Visual Pass 95% CI",
+        [
+            (lambda ci: f"[{ci[0]:.1%}, {ci[1]:.1%}]")(wilson_ci(v[0], v[1]))
+            if v is not None and v[1] > 0
+            else "N/A"
+            for v in (effective_visual_pass_stats(s) for s in summaries)
+        ],
+        "-",
+    )
+    _add_metric_row(
+        "Avg Visual Score",
         [f"{s.avg_vlm_score:.2f}" if s.avg_vlm_score is not None else "N/A" for s in summaries],
         _fmt_float_delta(first.avg_vlm_score, last.avg_vlm_score),
     )
     _add_metric_row(
-        "Pass@1 Rate",
+        "Infra Errors",
+        [str(c) for c in err_counts],
+        _fmt_int_delta(err_counts[0], err_counts[-1]),
+    )
+    _add_metric_row(
+        "Avg Render Time / Task",
+        [f"{s.avg_render_seconds:.2f}s" for s in summaries],
+        _fmt_float_delta(first.avg_render_seconds, last.avg_render_seconds, "s"),
+    )
+    _add_metric_row(
+        "Total Tokens",
+        [str(s.total_prompt_tokens + s.total_completion_tokens) for s in summaries],
+        _fmt_int_delta(
+            first.total_prompt_tokens + first.total_completion_tokens,
+            last.total_prompt_tokens + last.total_completion_tokens,
+        ),
+    )
+
+    lines.extend(
+        [
+            "",
+            "## Internal Harness Diagnostics",
+            "",
+            "| " + " | ".join(col_headers) + " |",
+            "| --- | " + " | ".join("---:" for _ in col_headers[1:]) + " |",
+        ]
+    )
+    _add_metric_row(
+        "Pipeline Pass@1",
         [f"{s.pass_at_1_count}/{s.total_tasks} ({s.pass_at_1_rate:.1%})" for s in summaries],
         _fmt_rate_delta(first.pass_at_1_rate, last.pass_at_1_rate),
     )
     _add_metric_row(
-        "Overall Pass Rate",
+        "Pipeline Overall Pass",
         [f"{s.passed_count}/{s.total_tasks} ({s.pass_overall_rate:.1%})" for s in summaries],
         _fmt_rate_delta(first.pass_overall_rate, last.pass_overall_rate),
     )
@@ -350,19 +636,6 @@ def render_ablation_markdown(summaries: list[EvalSummary]) -> str:
         [f"{s.total_memory_hits} / {s.total_memory_saved}" for s in summaries],
         _fmt_int_delta(first.total_memory_hits, last.total_memory_hits),
     )
-    _add_metric_row(
-        "Avg Render Time / Task",
-        [f"{s.avg_render_seconds:.2f}s" for s in summaries],
-        _fmt_float_delta(first.avg_render_seconds, last.avg_render_seconds, "s"),
-    )
-    _add_metric_row(
-        "Total Tokens",
-        [str(s.total_prompt_tokens + s.total_completion_tokens) for s in summaries],
-        _fmt_int_delta(
-            first.total_prompt_tokens + first.total_completion_tokens,
-            last.total_prompt_tokens + last.total_completion_tokens,
-        ),
-    )
 
     # Breakdown by difficulty
     seen_diffs: list[str] = []
@@ -391,9 +664,29 @@ def render_ablation_markdown(summaries: list[EvalSummary]) -> str:
                 if not subset:
                     cells.append("-")
                     continue
-                p_cnt = sum(1 for r in subset if r.passed)
-                p1_cnt = sum(1 for r in subset if r.passed_at_1)
-                cells.append(f"{p_cnt}/{len(subset)} ({p_cnt / len(subset):.0%}, P@1 {p1_cnt})")
+                ren_cnt = sum(
+                    1
+                    for r in subset
+                    if (
+                        r.render_passed
+                        if r.render_passed is not None
+                        else (bool(r.video_path) and r.status != "error")
+                    )
+                )
+                has_vis = any(r.visual_passed is not None or r.vlm_score is not None for r in subset)
+                if has_vis:
+                    vis_cnt = sum(
+                        1
+                        for r in subset
+                        if (
+                            r.visual_passed
+                            if r.visual_passed is not None
+                            else (r.passed if r.vlm_score is not None else False)
+                        )
+                    )
+                    cells.append(f"{vis_cnt}/{len(subset)} ({vis_cnt / len(subset):.0%}, Render {ren_cnt})")
+                else:
+                    cells.append(f"{ren_cnt}/{len(subset)} ({ren_cnt / len(subset):.0%} Render)")
             lines.append(f"| {diff} | " + " | ".join(cells) + " |")
 
     # Per-task matrix
@@ -414,10 +707,11 @@ def render_ablation_markdown(summaries: list[EvalSummary]) -> str:
             return "-"
         if res.status == "error":
             return "ERR"
-        if res.passed and res.visual_passed is False:
-            if res.vlm_score is not None:
-                return f"RENDER_ONLY (VLM {res.vlm_score})"
-            return "RENDER_ONLY"
+        render_ok = res.render_passed if res.render_passed is not None else bool(res.video_path)
+        if res.visual_passed is True:
+            return f"VIS_PASS (VLM {res.vlm_score})" if res.vlm_score is not None else "VIS_PASS"
+        if res.visual_passed is False and render_ok:
+            return f"RENDER_ONLY (VLM {res.vlm_score})" if res.vlm_score is not None else "RENDER_ONLY"
         label = "PASS" if res.passed else "FAIL"
         if res.vlm_score is not None:
             return f"{label} ({res.attempts}, VLM {res.vlm_score})"
@@ -484,6 +778,61 @@ def render_comparison_markdown(base: EvalSummary, target: EvalSummary) -> str:
     return "\n".join(lines)
 
 
+def _build_eval_summary(
+    resolved_variant: str,
+    model: str,
+    results: list[TaskEvalResult],
+    *,
+    benchmark_name: Optional[str] = None,
+    memory_frozen: Optional[bool] = None,
+    memory_entries_at_start: Optional[int] = None,
+) -> EvalSummary:
+    total = len(results)
+    passed_count = sum(1 for r in results if r.passed)
+    pass_at_1_count = sum(1 for r in results if r.passed_at_1)
+    probed = [r for r in results if r.zero_overlap is not None]
+    zero_overlap_rate = (
+        round(sum(1 for r in probed if r.zero_overlap) / len(probed), 4) if probed else None
+    )
+    denom = total or 1
+    summary = EvalSummary(
+        variant=resolved_variant,
+        model=model,
+        total_tasks=total,
+        passed_count=passed_count,
+        pass_at_1_count=pass_at_1_count,
+        pass_at_1_rate=round(pass_at_1_count / denom, 4),
+        pass_overall_rate=round(passed_count / denom, 4),
+        avg_attempts=round(sum(r.attempts for r in results) / denom, 3),
+        total_precheck_catches=sum(r.precheck_catches for r in results),
+        avg_precheck_ms=round(sum(r.precheck_ms_total for r in results) / denom, 3),
+        total_layout_probe_catches=sum(r.layout_probe_catches for r in results),
+        zero_overlap_rate=zero_overlap_rate,
+        total_vlm_rejections=sum(r.vlm_rejections for r in results),
+        avg_vlm_score=None,
+        total_memory_hits=sum(r.memory_hits for r in results),
+        total_memory_saved=sum(r.memory_saved for r in results),
+        avg_render_seconds=round(sum(r.render_seconds for r in results) / denom, 3),
+        total_prompt_tokens=sum(r.prompt_tokens for r in results),
+        total_completion_tokens=sum(r.completion_tokens for r in results),
+        benchmark_name=benchmark_name,
+        memory_frozen=memory_frozen,
+        memory_entries_at_start=memory_entries_at_start,
+        results=list(results),
+    )
+    _refresh_summary_aggregates(summary)
+    return summary
+
+
+def _persist_eval_summary(variant_dir: Path, summary: EvalSummary) -> None:
+    variant_dir.mkdir(parents=True, exist_ok=True)
+    (variant_dir / "summary.json").write_text(summary.model_dump_json(indent=2), encoding="utf-8")
+    (variant_dir / "report.md").write_text(
+        _render_single_variant_markdown(summary),
+        encoding="utf-8",
+    )
+
+
 def run_benchmark(
     tasks: list[BenchmarkTask],
     output_dir: Path,
@@ -502,6 +851,9 @@ def run_benchmark(
     memory_min_relevance: float = 0.25,
     variant: Optional[str] = None,
     pipeline_fn: Optional[Callable[..., dict[str, Any]]] = None,
+    resume: bool = False,
+    freeze_memory: bool = False,
+    benchmark_name: Optional[str] = None,
 ) -> EvalSummary:
     """Execute a list of benchmark tasks and write summary.json and report.md."""
     if variant:
@@ -518,8 +870,34 @@ def run_benchmark(
     variant_dir = output_dir / resolved_variant
     variant_dir.mkdir(parents=True, exist_ok=True)
 
+    cached_by_id: dict[str, TaskEvalResult] = {}
+    summary_path = variant_dir / "summary.json"
+    if resume and summary_path.exists():
+        prev = EvalSummary.model_validate_json(summary_path.read_text(encoding="utf-8"))
+        cached_by_id = {r.task_id: r for r in prev.results if r.status != "error"}
+
+    memory_entries_at_start = (
+        int(memory_bank.stats().get("total_count", 0))
+        if (enable_memory and memory_bank is not None)
+        else None
+    )
+    memory_frozen_flag: Optional[bool] = freeze_memory if enable_memory else None
+
+    def _summarize(res_list: list[TaskEvalResult]) -> EvalSummary:
+        return _build_eval_summary(
+            resolved_variant,
+            model,
+            res_list,
+            benchmark_name=benchmark_name,
+            memory_frozen=memory_frozen_flag,
+            memory_entries_at_start=memory_entries_at_start,
+        )
+
     results: list[TaskEvalResult] = []
     for task in tasks:
+        if task.id in cached_by_id:
+            results.append(cached_by_id[task.id])
+            continue
         task_dir = variant_dir / task.id
         try:
             if pipeline_fn is not None:
@@ -536,6 +914,8 @@ def run_benchmark(
                     enable_memory=enable_memory,
                 )
             else:
+                rubric = task.format_vlm_rubric()
+                rubric_kwargs: dict[str, Any] = {"vlm_rubric": rubric} if rubric else {}
                 state = run_pipeline(
                     prompt=task.prompt,
                     output_dir=task_dir,
@@ -552,6 +932,8 @@ def run_benchmark(
                     memory_top_k_pos=memory_top_k_pos,
                     memory_top_k_neg=memory_top_k_neg,
                     memory_min_relevance=memory_min_relevance,
+                    freeze_memory=freeze_memory,
+                    **rubric_kwargs,
                 )
         except Exception as exc:  # noqa: BLE001
             results.append(
@@ -580,6 +962,7 @@ def run_benchmark(
                     visual_passed=False if enable_vlm_review else None,
                 )
             )
+            _persist_eval_summary(variant_dir, _summarize(results))
             continue
 
         history = state.get("history", [])
@@ -636,46 +1019,8 @@ def run_benchmark(
                 visual_passed=visual_passed,
             )
         )
+        _persist_eval_summary(variant_dir, _summarize(results))
 
-    total = len(results)
-    passed_count = sum(1 for r in results if r.passed)
-    pass_at_1_count = sum(1 for r in results if r.passed_at_1)
-    probed = [r for r in results if r.zero_overlap is not None]
-    zero_overlap_rate = (
-        round(sum(1 for r in probed if r.zero_overlap) / len(probed), 4) if probed else None
-    )
-    denom = total or 1
-
-    summary = EvalSummary(
-        variant=resolved_variant,
-        model=model,
-        total_tasks=total,
-        passed_count=passed_count,
-        pass_at_1_count=pass_at_1_count,
-        pass_at_1_rate=round(pass_at_1_count / denom, 4),
-        pass_overall_rate=round(passed_count / denom, 4),
-        avg_attempts=round(sum(r.attempts for r in results) / denom, 3),
-        total_precheck_catches=sum(r.precheck_catches for r in results),
-        avg_precheck_ms=round(sum(r.precheck_ms_total for r in results) / denom, 3),
-        total_layout_probe_catches=sum(r.layout_probe_catches for r in results),
-        zero_overlap_rate=zero_overlap_rate,
-        total_vlm_rejections=sum(r.vlm_rejections for r in results),
-        avg_vlm_score=None,
-        total_memory_hits=sum(r.memory_hits for r in results),
-        total_memory_saved=sum(r.memory_saved for r in results),
-        avg_render_seconds=round(sum(r.render_seconds for r in results) / denom, 3),
-        total_prompt_tokens=sum(r.prompt_tokens for r in results),
-        total_completion_tokens=sum(r.completion_tokens for r in results),
-        results=results,
-    )
-    _refresh_summary_aggregates(summary)
-
-    (variant_dir / "summary.json").write_text(
-        summary.model_dump_json(indent=2),
-        encoding="utf-8",
-    )
-    (variant_dir / "report.md").write_text(
-        _render_single_variant_markdown(summary),
-        encoding="utf-8",
-    )
+    summary = _summarize(results)
+    _persist_eval_summary(variant_dir, summary)
     return summary

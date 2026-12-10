@@ -178,3 +178,68 @@ class DemoScene(Scene):
     assert "generate" in nodes
     assert "precheck" in nodes
     assert "render" in nodes
+
+
+def test_concat_videos_returns_none_on_ffmpeg_failure(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from manim_harness.pipeline.multi_scene import concat_videos
+
+    c1 = tmp_path / "c1.mp4"
+    c2 = tmp_path / "c2.mp4"
+    c1.write_bytes(b"clip1")
+    c2.write_bytes(b"clip2")
+    out = tmp_path / "final.mp4"
+
+    with (
+        patch("manim_harness.pipeline.multi_scene.shutil.which", return_value=None),
+        patch(
+            "manim_harness.pipeline.multi_scene.subprocess.run",
+            return_value=MagicMock(returncode=1),
+        ),
+    ):
+        res = concat_videos([c1, c2], out)
+
+    assert res is None
+    assert not out.exists()
+
+
+def test_run_multi_scene_marks_partial_when_stitch_fails(tmp_path: Path) -> None:
+    llm = FakePlannerLLM(
+        """[
+  {"title": "Part 1", "prompt": "Prompt 1", "duration_hint_sec": 6},
+  {"title": "Part 2", "prompt": "Prompt 2", "duration_hint_sec": 6}
+]"""
+    )
+    runner = MagicMock()
+    runner.config.image = "manim-harness-sandbox:latest"
+    events: list[dict] = []
+
+    def fake_pipeline(**kwargs):
+        mp4 = kwargs["output_dir"] / "GeneratedScene.mp4"
+        mp4.parent.mkdir(parents=True, exist_ok=True)
+        mp4.write_bytes(b"mp4")
+        return {
+            "status": "succeeded",
+            "attempt": 1,
+            "video_path": str(mp4),
+            "total_prompt_tokens": 10,
+            "total_completion_tokens": 20,
+            "last_error": "",
+        }
+
+    result = run_multi_scene(
+        job_id="job_stitch_fail",
+        prompt="Two parts",
+        output_dir=tmp_path,
+        runner=runner,
+        llm_client=llm,
+        num_scenes=2,
+        on_event=lambda ev: events.append(ev),
+        pipeline_fn=fake_pipeline,
+        concat_fn=lambda paths, out: None,
+    )
+
+    assert result.status == "partial"
+    assert result.final_video_path is None
+    assert any(e["type"] == "stitching_failed" for e in events)

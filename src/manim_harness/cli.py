@@ -130,7 +130,25 @@ def _print_eval_summary(summary: EvalSummary) -> None:
 def _print_ablation_table(summaries: list[EvalSummary]) -> None:
     if not summaries:
         return
-    table = Table(title="Multi-Variant Ablation Summary")
+
+    err_counts = [sum(1 for r in s.results if r.status == "error") for s in summaries]
+    if any(c > 0 for c in err_counts):
+        err_desc = ", ".join(
+            f"{s.variant.upper()}={c}" for s, c in zip(summaries, err_counts) if c > 0
+        )
+        console.print(
+            f"[yellow]Warning: Infra errors detected ({err_desc}); failed tasks count as 0 in locked N.[/yellow]"
+        )
+    judge_labels = [s.judge_model or "ungraded/in-loop" for s in summaries]
+    if len(set(judge_labels)) > 1:
+        judge_desc = ", ".join(
+            f"{s.variant.upper()}={lbl}" for s, lbl in zip(summaries, judge_labels)
+        )
+        console.print(
+            f"[yellow]Warning: Mixed visual judges ({judge_desc}); run with --grade-all --judge-model <model> to align.[/yellow]"
+        )
+
+    table = Table(title="Unified Ablation Summary (Denominator = N)")
     table.add_column("Metric", style="bold")
     for s in summaries:
         table.add_column(s.variant.upper(), justify="right")
@@ -150,38 +168,45 @@ def _print_ablation_table(summaries: list[EvalSummary]) -> None:
         ],
     )
     table.add_row(
-        "Avg VLM Score",
+        "Avg Visual Score",
         *[f"{s.avg_vlm_score:.2f}" if s.avg_vlm_score is not None else "N/A" for s in summaries],
     )
-    table.add_row(
-        "Pass@1",
-        *[f"{s.pass_at_1_count}/{s.total_tasks} ({s.pass_at_1_rate:.1%})" for s in summaries],
-    )
-    table.add_row(
-        "Overall Pass",
-        *[f"{s.passed_count}/{s.total_tasks} ({s.pass_overall_rate:.1%})" for s in summaries],
-    )
-    table.add_row(
-        "Zero-Overlap",
-        *[
-            f"{s.zero_overlap_rate:.1%}" if s.zero_overlap_rate is not None else "N/A"
-            for s in summaries
-        ],
-    )
-    table.add_row("Avg Attempts", *[f"{s.avg_attempts:.2f}" for s in summaries])
-    table.add_row("Precheck Catches", *[str(s.total_precheck_catches) for s in summaries])
-    table.add_row("Layout Catches", *[str(s.total_layout_probe_catches) for s in summaries])
-    table.add_row("VLM Rejections", *[str(s.total_vlm_rejections) for s in summaries])
-    table.add_row(
-        "Memory Hits/Saved",
-        *[f"{s.total_memory_hits}/{s.total_memory_saved}" for s in summaries],
-    )
+    table.add_row("Infra Errors", *[str(c) for c in err_counts])
     table.add_row("Avg Render (s)", *[f"{s.avg_render_seconds:.2f}s" for s in summaries])
     table.add_row(
         "Total Tokens",
         *[str(s.total_prompt_tokens + s.total_completion_tokens) for s in summaries],
     )
     console.print(table)
+
+    diag = Table(title="Internal Harness Diagnostics")
+    diag.add_column("Metric", style="bold")
+    for s in summaries:
+        diag.add_column(s.variant.upper(), justify="right")
+    diag.add_row(
+        "Pipeline Pass@1",
+        *[f"{s.pass_at_1_count}/{s.total_tasks} ({s.pass_at_1_rate:.1%})" for s in summaries],
+    )
+    diag.add_row(
+        "Pipeline Overall Pass",
+        *[f"{s.passed_count}/{s.total_tasks} ({s.pass_overall_rate:.1%})" for s in summaries],
+    )
+    diag.add_row(
+        "Zero-Overlap",
+        *[
+            f"{s.zero_overlap_rate:.1%}" if s.zero_overlap_rate is not None else "N/A"
+            for s in summaries
+        ],
+    )
+    diag.add_row("Avg Attempts", *[f"{s.avg_attempts:.2f}" for s in summaries])
+    diag.add_row("Precheck Catches", *[str(s.total_precheck_catches) for s in summaries])
+    diag.add_row("Layout Catches", *[str(s.total_layout_probe_catches) for s in summaries])
+    diag.add_row("VLM Rejections", *[str(s.total_vlm_rejections) for s in summaries])
+    diag.add_row(
+        "Memory Hits/Saved",
+        *[f"{s.total_memory_hits}/{s.total_memory_saved}" for s in summaries],
+    )
+    console.print(diag)
 
 
 @memory_app.command("stats")
@@ -201,63 +226,6 @@ def memory_stats(
     table.add_row("M- (Failure Pitfalls)", str(st["negative_count"]))
     table.add_row("Total Entries", str(st["total_count"]))
     table.add_row("Total Retrieval Hits", str(st["total_hits"]))
-    console.print(table)
-
-
-def _print_ablation_table(summaries: list[EvalSummary]) -> None:
-    if not summaries:
-        return
-    table = Table(title="Multi-Variant Ablation Summary")
-    table.add_column("Metric", style="bold")
-    for s in summaries:
-        table.add_column(s.variant.upper(), justify="right")
-
-    table.add_row(
-        "Render Pass",
-        *[
-            f"{c}/{t} ({r:.1%})"
-            for c, t, r in (effective_render_pass_stats(s) for s in summaries)
-        ],
-    )
-    table.add_row(
-        "Visual Pass",
-        *[
-            f"{v[0]}/{v[1]} ({v[2]:.1%})" if v is not None else "N/A"
-            for v in (effective_visual_pass_stats(s) for s in summaries)
-        ],
-    )
-    table.add_row(
-        "Avg VLM Score",
-        *[f"{s.avg_vlm_score:.2f}" if s.avg_vlm_score is not None else "N/A" for s in summaries],
-    )
-    table.add_row(
-        "Pass@1",
-        *[f"{s.pass_at_1_count}/{s.total_tasks} ({s.pass_at_1_rate:.1%})" for s in summaries],
-    )
-    table.add_row(
-        "Overall Pass",
-        *[f"{s.passed_count}/{s.total_tasks} ({s.pass_overall_rate:.1%})" for s in summaries],
-    )
-    table.add_row(
-        "Zero-Overlap",
-        *[
-            f"{s.zero_overlap_rate:.1%}" if s.zero_overlap_rate is not None else "N/A"
-            for s in summaries
-        ],
-    )
-    table.add_row("Avg Attempts", *[f"{s.avg_attempts:.2f}" for s in summaries])
-    table.add_row("Precheck Catches", *[str(s.total_precheck_catches) for s in summaries])
-    table.add_row("Layout Catches", *[str(s.total_layout_probe_catches) for s in summaries])
-    table.add_row("VLM Rejections", *[str(s.total_vlm_rejections) for s in summaries])
-    table.add_row(
-        "Memory Hits/Saved",
-        *[f"{s.total_memory_hits}/{s.total_memory_saved}" for s in summaries],
-    )
-    table.add_row("Avg Render (s)", *[f"{s.avg_render_seconds:.2f}s" for s in summaries])
-    table.add_row(
-        "Total Tokens",
-        *[str(s.total_prompt_tokens + s.total_completion_tokens) for s in summaries],
-    )
     console.print(table)
 
 
@@ -293,63 +261,6 @@ def memory_list(
         topic_col = f"[{e.error_type}] {e.topic[:28]}" if e.error_type else e.topic[:34]
         rule_col = e.rule_or_pattern[:80] + ("..." if len(e.rule_or_pattern) > 80 else "")
         table.add_row(str(e.id), ch_label, str(e.hits), str(e.score), topic_col, rule_col)
-    console.print(table)
-
-
-def _print_ablation_table(summaries: list[EvalSummary]) -> None:
-    if not summaries:
-        return
-    table = Table(title="Multi-Variant Ablation Summary")
-    table.add_column("Metric", style="bold")
-    for s in summaries:
-        table.add_column(s.variant.upper(), justify="right")
-
-    table.add_row(
-        "Render Pass",
-        *[
-            f"{c}/{t} ({r:.1%})"
-            for c, t, r in (effective_render_pass_stats(s) for s in summaries)
-        ],
-    )
-    table.add_row(
-        "Visual Pass",
-        *[
-            f"{v[0]}/{v[1]} ({v[2]:.1%})" if v is not None else "N/A"
-            for v in (effective_visual_pass_stats(s) for s in summaries)
-        ],
-    )
-    table.add_row(
-        "Avg VLM Score",
-        *[f"{s.avg_vlm_score:.2f}" if s.avg_vlm_score is not None else "N/A" for s in summaries],
-    )
-    table.add_row(
-        "Pass@1",
-        *[f"{s.pass_at_1_count}/{s.total_tasks} ({s.pass_at_1_rate:.1%})" for s in summaries],
-    )
-    table.add_row(
-        "Overall Pass",
-        *[f"{s.passed_count}/{s.total_tasks} ({s.pass_overall_rate:.1%})" for s in summaries],
-    )
-    table.add_row(
-        "Zero-Overlap",
-        *[
-            f"{s.zero_overlap_rate:.1%}" if s.zero_overlap_rate is not None else "N/A"
-            for s in summaries
-        ],
-    )
-    table.add_row("Avg Attempts", *[f"{s.avg_attempts:.2f}" for s in summaries])
-    table.add_row("Precheck Catches", *[str(s.total_precheck_catches) for s in summaries])
-    table.add_row("Layout Catches", *[str(s.total_layout_probe_catches) for s in summaries])
-    table.add_row("VLM Rejections", *[str(s.total_vlm_rejections) for s in summaries])
-    table.add_row(
-        "Memory Hits/Saved",
-        *[f"{s.total_memory_hits}/{s.total_memory_saved}" for s in summaries],
-    )
-    table.add_row("Avg Render (s)", *[f"{s.avg_render_seconds:.2f}s" for s in summaries])
-    table.add_row(
-        "Total Tokens",
-        *[str(s.total_prompt_tokens + s.total_completion_tokens) for s in summaries],
-    )
     console.print(table)
 
 
@@ -414,63 +325,6 @@ def check() -> None:
         f"{mem_stats['db_path']} (M+={mem_stats['positive_count']}, M-={mem_stats['negative_count']}, hits={mem_stats['total_hits']})",
     )
 
-    console.print(table)
-
-
-def _print_ablation_table(summaries: list[EvalSummary]) -> None:
-    if not summaries:
-        return
-    table = Table(title="Multi-Variant Ablation Summary")
-    table.add_column("Metric", style="bold")
-    for s in summaries:
-        table.add_column(s.variant.upper(), justify="right")
-
-    table.add_row(
-        "Render Pass",
-        *[
-            f"{c}/{t} ({r:.1%})"
-            for c, t, r in (effective_render_pass_stats(s) for s in summaries)
-        ],
-    )
-    table.add_row(
-        "Visual Pass",
-        *[
-            f"{v[0]}/{v[1]} ({v[2]:.1%})" if v is not None else "N/A"
-            for v in (effective_visual_pass_stats(s) for s in summaries)
-        ],
-    )
-    table.add_row(
-        "Avg VLM Score",
-        *[f"{s.avg_vlm_score:.2f}" if s.avg_vlm_score is not None else "N/A" for s in summaries],
-    )
-    table.add_row(
-        "Pass@1",
-        *[f"{s.pass_at_1_count}/{s.total_tasks} ({s.pass_at_1_rate:.1%})" for s in summaries],
-    )
-    table.add_row(
-        "Overall Pass",
-        *[f"{s.passed_count}/{s.total_tasks} ({s.pass_overall_rate:.1%})" for s in summaries],
-    )
-    table.add_row(
-        "Zero-Overlap",
-        *[
-            f"{s.zero_overlap_rate:.1%}" if s.zero_overlap_rate is not None else "N/A"
-            for s in summaries
-        ],
-    )
-    table.add_row("Avg Attempts", *[f"{s.avg_attempts:.2f}" for s in summaries])
-    table.add_row("Precheck Catches", *[str(s.total_precheck_catches) for s in summaries])
-    table.add_row("Layout Catches", *[str(s.total_layout_probe_catches) for s in summaries])
-    table.add_row("VLM Rejections", *[str(s.total_vlm_rejections) for s in summaries])
-    table.add_row(
-        "Memory Hits/Saved",
-        *[f"{s.total_memory_hits}/{s.total_memory_saved}" for s in summaries],
-    )
-    table.add_row("Avg Render (s)", *[f"{s.avg_render_seconds:.2f}s" for s in summaries])
-    table.add_row(
-        "Total Tokens",
-        *[str(s.total_prompt_tokens + s.total_completion_tokens) for s in summaries],
-    )
     console.print(table)
 
 
@@ -631,7 +485,7 @@ def run(
 def eval_cmd(
     benchmark: Path = typer.Option(
         Path("benchmarks/manim_bench_mini.json"),
-        help="Path to benchmark JSON file.",
+        help="Path to benchmark JSON (benchmarks/manim_bench_mini.json, manim_bench_v1.json, or manibench_pilot.json).",
     ),
     variant: str = typer.Option(
         "v3",
@@ -641,6 +495,16 @@ def eval_cmd(
     difficulty: Optional[list[str]] = typer.Option(
         None,
         help="Filter tasks by difficulty (easy, medium, hard).",
+    ),
+    category: Optional[list[str]] = typer.Option(None, help="Filter tasks by category."),
+    offset: int = typer.Option(0, min=0, help="Skip the first N matched tasks."),
+    task_id: Optional[list[str]] = typer.Option(
+        None, "--task-id", help="Run only specific task ID(s)."
+    ),
+    resume: bool = typer.Option(
+        False,
+        "--resume/--no-resume",
+        help="Resume from existing summary.json by skipping completed non-error tasks.",
     ),
     model: Optional[str] = typer.Option(None, help="LiteLLM model identifier."),
     max_retries: Optional[int] = typer.Option(None, help="Maximum attempts per task."),
@@ -652,14 +516,27 @@ def eval_cmd(
         "--fresh-memory",
         help="Clear the episodic memory bank before running v3.",
     ),
+    memory_db: Optional[Path] = typer.Option(
+        None,
+        "--memory-db",
+        help="Custom SQLite path for episodic memory (e.g. data/emb_40.db for train/test splits).",
+    ),
+    freeze_memory: bool = typer.Option(
+        False,
+        "--freeze-memory/--no-freeze-memory",
+        help="Read from episodic memory without writing new entries (for leak-free held-out test splits).",
+    ),
 ) -> None:
     """Run batch benchmark evaluation for v0, v1, v2, v3, compare, or all variants."""
     load_dotenv()
     settings = load_settings()
+    if fresh_memory and freeze_memory:
+        console.print("[red]Cannot combine --fresh-memory and --freeze-memory.[/red]")
+        raise typer.Exit(code=1)
     runner, default_model = _make_runner(timeout=timeout, quality=quality)
     _require_docker_ready(runner)
     vlm_reviewer = _make_vlm_reviewer()
-    memory_bank = _make_memory_bank()
+    memory_bank = _make_memory_bank(memory_db)
 
     if not benchmark.exists():
         console.print(f"[red]Benchmark file not found:[/red] {benchmark}")
@@ -670,7 +547,14 @@ def eval_cmd(
         console.print("[red]Invalid --variant.[/red] Choose from: v0, v1, v2, v3, compare, all.")
         raise typer.Exit(code=1)
 
-    tasks = load_benchmark(benchmark, limit=limit, difficulties=difficulty)
+    tasks = load_benchmark(
+        benchmark,
+        limit=limit,
+        difficulties=difficulty,
+        categories=category,
+        offset=offset,
+        task_ids=task_id,
+    )
     if not tasks:
         console.print("[yellow]No tasks matched the filter criteria.[/yellow]")
         raise typer.Exit(code=1)
@@ -703,6 +587,9 @@ def eval_cmd(
             memory_top_k_neg=settings.memory_top_k_neg,
             memory_min_relevance=settings.memory_min_relevance,
             variant=v_name,
+            resume=resume,
+            freeze_memory=freeze_memory,
+            benchmark_name=benchmark.name,
         )
         _print_eval_summary(summary)
         return summary
@@ -772,9 +659,34 @@ def report_cmd(
         "--grade-baseline",
         help="Run offline VLM review on ungraded baseline videos (e.g., v0/v1) for apples-to-apples visual scoring.",
     ),
+    grade_all: bool = typer.Option(
+        False,
+        "--grade-all",
+        help="Re-grade ALL variants (v0..v3) offline with an external judge (forces re-evaluation of v2/v3).",
+    ),
+    judge_model: Optional[str] = typer.Option(
+        None,
+        "--judge-model",
+        help="Heterogeneous VLM judge model (defaults to JUDGE_MODEL or VLM_MODEL).",
+    ),
+    judge_api_base: Optional[str] = typer.Option(
+        None,
+        "--judge-api-base",
+        help="API base URL for external judge (defaults to JUDGE_API_BASE or VLM_API_BASE).",
+    ),
+    judge_api_key: Optional[str] = typer.Option(
+        None,
+        "--judge-api-key",
+        help="API key for external judge (defaults to JUDGE_API_KEY or VLM_API_KEY).",
+    ),
+    judge_min_score: Optional[int] = typer.Option(
+        None,
+        "--judge-min-score",
+        help="Pass threshold for external judge (defaults to JUDGE_MIN_SCORE or VLM_MIN_SCORE).",
+    ),
     benchmark: Path = typer.Option(
         Path("benchmarks/manim_bench_mini.json"),
-        help="Benchmark JSON used to look up prompts when --grade-baseline is enabled.",
+        help="Benchmark JSON (manim_bench_mini.json, manim_bench_v1.json, or manibench_pilot.json) used to look up prompts when --grade-baseline is enabled.",
     ),
 ) -> None:
     """Aggregate existing evaluation outputs into a multi-variant ablation report."""
@@ -783,51 +695,70 @@ def report_cmd(
         console.print(f"[yellow]No variant summary.json files found in:[/yellow] {out}")
         raise typer.Exit(code=1)
 
-    if grade_baseline:
+    if grade_baseline or grade_all:
         load_dotenv()
-        vlm_reviewer = _make_vlm_reviewer()
-        if not vlm_reviewer.api_key.strip():
+        settings = load_settings()
+        resolved_model = (
+            (judge_model or "").strip()
+            or settings.judge_model.strip()
+            or settings.vlm_model
+        )
+        resolved_api_key = (
+            (judge_api_key or "").strip()
+            or settings.judge_api_key.strip()
+            or settings.vlm_api_key
+        )
+        if judge_api_base is not None:
+            resolved_api_base: Optional[str] = judge_api_base.strip() or None
+        elif settings.judge_api_base.strip():
+            resolved_api_base = settings.judge_api_base.strip()
+        elif resolved_model == settings.vlm_model:
+            resolved_api_base = settings.vlm_api_base
+        else:
+            resolved_api_base = None
+        resolved_min_score = (
+            judge_min_score
+            if judge_min_score is not None
+            else (
+                settings.judge_min_score
+                if (judge_model or settings.judge_model.strip())
+                else settings.vlm_min_score
+            )
+        )
+        judge_reviewer = VLMVisualReviewer(
+            model=resolved_model,
+            api_key=resolved_api_key,
+            api_base=resolved_api_base,
+            min_score=resolved_min_score,
+            sandbox_image=settings.sandbox_image,
+        )
+        if not judge_reviewer.api_key.strip():
             console.print(
-                "[red]VLM_API_KEY is required when using --grade-baseline.[/red] "
-                "Set it in .env or environment variables."
+                "[red]JUDGE_API_KEY or VLM_API_KEY is required for offline grading.[/red] "
+                "Set it in .env or pass --judge-api-key."
             )
             raise typer.Exit(code=1)
+        if resolved_model == settings.vlm_model:
+            console.print(
+                f"[yellow]Warning:[/yellow] Visual judge `{resolved_model}` matches in-loop VLM_MODEL; "
+                "pass `--judge-model` (or set `JUDGE_MODEL`) for an independent heterogeneous evaluation."
+            )
         tasks_by_id = (
             {t.id: t for t in load_benchmark(benchmark)} if benchmark.exists() else {}
         )
         summaries = [
-            grade_summary_with_vlm(s, tasks_by_id, vlm_reviewer, out) for s in summaries
+            grade_summary_with_vlm(
+                s,
+                tasks_by_id,
+                judge_reviewer,
+                out,
+                force=grade_all,
+                judge_model=resolved_model,
+            )
+            for s in summaries
         ]
 
     _print_ablation_table(summaries)
     ablation_path = out / "ablation_report.md"
     ablation_path.write_text(render_ablation_markdown(summaries), encoding="utf-8")
     console.print(f"[green]Ablation report saved:[/green] {ablation_path}")
-
-
-@app.command("serve")
-def serve_cmd(
-    host: str = typer.Option("127.0.0.1", help="Bind host address."),
-    port: int = typer.Option(8000, help="HTTP server port."),
-    out: Path = typer.Option(Path("outputs/studio"), help="Directory for studio job artifacts."),
-) -> None:
-    """Start the FastAPI + LangGraph SSE studio server for multi-scene live preview."""
-    import uvicorn
-
-    from manim_harness.server.app import create_app
-
-    load_dotenv()
-    runner, default_model = _make_runner()
-    vlm_reviewer = _make_vlm_reviewer()
-    memory_bank = _make_memory_bank()
-    fastapi_app = create_app(
-        output_base=out,
-        runner=runner,
-        vlm_reviewer=vlm_reviewer,
-        memory_bank=memory_bank,
-        default_model=default_model,
-    )
-    console.print(
-        f"[bold green]manim-harness Studio running at[/bold green] http://{host}:{port}"
-    )
-    uvicorn.run(fastapi_app, host=host, port=port)

@@ -18,6 +18,7 @@ build/
 outputs/
 eval_outputs/
 eval_outputs_*/
+eval_manibench/
 media/
 *.mp4
 *.db

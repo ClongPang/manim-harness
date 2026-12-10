@@ -451,6 +451,7 @@ class VLMVisualReviewer:
         prompt: str,
         video_path: Path,
         output_dir: Path,
+        rubric: str = "",
     ) -> VLMReviewResult:
         """Sample keyframes and review visual quality via VLM (skips gracefully if unconfigured)."""
         client = self._get_client()
@@ -480,8 +481,12 @@ class VLMVisualReviewer:
                 formatted_feedback="No keyframes could be extracted; VLM review skipped.",
             )
 
+        rubric_block = (
+            f"Task-specific evaluation rubric:\n{rubric.strip()}\n\n" if rubric.strip() else ""
+        )
         user_text = (
             f"Original animation prompt:\n{prompt}\n\n"
+            f"{rubric_block}"
             f"Please inspect these {len(keyframes)} keyframes and return the JSON verdict."
         )
         raw_text, p_toks, c_toks = client.review_images(

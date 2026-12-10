@@ -131,3 +131,26 @@ def test_select_settled_timestamps_avoids_transition_and_blank_frames() -> None:
     ]
     picked_non_blank = select_settled_timestamps(blank_then_content, 2.0, 2.0, 1)
     assert picked_non_blank[0] >= 1.0
+
+
+def test_vlm_reviewer_injects_rubric_into_prompt(tmp_path: Path) -> None:
+    kf = tmp_path / "k1.png"
+    kf.write_bytes(b"png1")
+    client = FakeVLMClient('{"passed": true, "score": 8, "issues": [], "fix_suggestion": ""}')
+    reviewer = VLMVisualReviewer(
+        min_score=7,
+        client=client,
+        keyframe_extractor=lambda vp, od, n: [kf],
+    )
+    reviewer.review("Draw blocks", tmp_path / "v.mp4", tmp_path, rubric="Check collision counter")
+    assert "Task-specific evaluation rubric:" in client.calls[0][0]
+    assert "Check collision counter" in client.calls[0][0]
+
+    client2 = FakeVLMClient('{"passed": true, "score": 8, "issues": [], "fix_suggestion": ""}')
+    reviewer2 = VLMVisualReviewer(
+        min_score=7,
+        client=client2,
+        keyframe_extractor=lambda vp, od, n: [kf],
+    )
+    reviewer2.review("Draw blocks", tmp_path / "v.mp4", tmp_path)
+    assert "rubric" not in client2.calls[0][0]

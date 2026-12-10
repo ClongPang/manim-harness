@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -33,6 +34,100 @@ def test_load_benchmark_mini_and_filters() -> None:
     hard_only = load_benchmark(bench_path, difficulties=["hard"], limit=3)
     assert len(hard_only) == 3
     assert all(t.difficulty == "hard" for t in hard_only)
+
+
+def test_load_manim_bench_v1_dataset() -> None:
+    bench_path = Path(__file__).resolve().parent.parent / "benchmarks" / "manim_bench_v1.json"
+    tasks = load_benchmark(bench_path)
+    assert len(tasks) == 100
+    assert len({t.id for t in tasks}) == 100
+
+    counts: dict[str, int] = {}
+    for t in tasks:
+        counts[t.difficulty] = counts.get(t.difficulty, 0) + 1
+        assert t.prompt and t.reference_code and t.scene_name and t.category
+        assert t.source == "SuienR/ManimBench-v1"
+        ast.parse(t.reference_code)
+    assert counts == {"easy": 60, "medium": 35, "hard": 5}
+
+    sliced = load_benchmark(bench_path, offset=10, limit=5)
+    assert [t.id for t in sliced] == [t.id for t in tasks[10:15]]
+
+    cat = tasks[0].category
+    by_cat = load_benchmark(bench_path, categories=[cat.upper()])
+    assert by_cat and all(t.category == cat for t in by_cat)
+
+    picked = load_benchmark(bench_path, task_ids=[tasks[3].id, tasks[7].id])
+    assert [t.id for t in picked] == [tasks[3].id, tasks[7].id]
+
+
+def test_load_manibench_pilot_dataset() -> None:
+    root = Path(__file__).resolve().parent.parent / "benchmarks"
+    tasks = load_benchmark(root / "manibench_pilot.json")
+    assert len(tasks) == 12
+    assert len({t.id for t in tasks}) == 12
+    counts: dict[str, int] = {}
+    for t in tasks:
+        counts[t.difficulty] = counts.get(t.difficulty, 0) + 1
+        assert t.source == "nabin2004/ManiBench"
+        assert t.prompt and t.required_visual_events and t.coverage_requirements
+        assert "Required visual events:" in t.format_vlm_rubric()
+    assert counts == {"easy": 2, "medium": 5, "hard": 5}
+
+    mini = load_benchmark(root / "manim_bench_mini.json")
+    assert all(t.format_vlm_rubric() == "" for t in mini)
+
+
+def test_run_benchmark_resume_and_incremental_checkpoint(tmp_path: Path) -> None:
+    tasks = [
+        BenchmarkTask(id="t1", difficulty="easy", category="a", prompt="p1"),
+        BenchmarkTask(id="t2", difficulty="easy", category="a", prompt="p2"),
+        BenchmarkTask(id="t3", difficulty="easy", category="a", prompt="p3"),
+    ]
+    ok = TaskEvalResult(
+        task_id="t1", difficulty="easy", category="a", status="succeeded",
+        passed=True, passed_at_1=True, attempts=1,
+    )
+    err = TaskEvalResult(
+        task_id="t2", difficulty="easy", category="a", status="error",
+        passed=False, passed_at_1=False, attempts=0, last_error="boom",
+    )
+    seeded = EvalSummary(
+        variant="v0", model="m", total_tasks=2, passed_count=1, pass_at_1_count=1,
+        pass_at_1_rate=0.5, pass_overall_rate=0.5, avg_attempts=0.5,
+        total_precheck_catches=0, avg_precheck_ms=0.0, avg_render_seconds=0.0,
+        total_prompt_tokens=0, total_completion_tokens=0, results=[ok, err],
+    )
+    (tmp_path / "v0").mkdir()
+    (tmp_path / "v0" / "summary.json").write_text(seeded.model_dump_json(), encoding="utf-8")
+
+    executed: list[str] = []
+
+    def fake_pipeline(**kwargs):
+        executed.append(kwargs["prompt"])
+        return {
+            "status": "succeeded",
+            "attempt": 1,
+            "video_path": str(tmp_path / "x.mp4"),
+            "history": [],
+        }
+
+    summary = run_benchmark(
+        tasks=tasks,
+        output_dir=tmp_path,
+        runner=MagicMock(),
+        llm_client=MagicMock(),
+        variant="v0",
+        pipeline_fn=fake_pipeline,
+        resume=True,
+    )
+
+    assert executed == ["p2", "p3"]
+    assert [r.task_id for r in summary.results] == ["t1", "t2", "t3"]
+    assert summary.total_tasks == 3
+    assert summary.passed_count == 3
+    persisted = json.loads((tmp_path / "v0" / "summary.json").read_text(encoding="utf-8"))
+    assert len(persisted["results"]) == 3
 
 
 def test_run_benchmark_aggregates_metrics_and_writes_reports(tmp_path: Path) -> None:
@@ -289,6 +384,8 @@ def test_render_ablation_markdown_and_load_summaries(tmp_path: Path) -> None:
 
     md = render_ablation_markdown(loaded)
     assert "# Manim Harness Multi-Variant Ablation Report" in md
+    assert "## Unified Comparison (Denominator = N)" in md
+    assert "## Internal Harness Diagnostics" in md
     assert "| Metric | V0 | V1 | V2 | V3 | V3 vs V0 |" in md
     assert "## Breakdown by Difficulty" in md
     assert "| easy |" in md
@@ -416,11 +513,88 @@ def test_grade_summary_with_vlm_backfills_baseline_scores(tmp_path: Path) -> Non
     assert graded_v0.avg_vlm_score == 6.5
     assert graded_v2.visual_pass_rate == 1.0
 
+    # judge.json is written separately and raw summary.json is preserved untouched
+    assert (tmp_path / "v0" / "judge.json").is_file()
+    raw_v0 = EvalSummary.model_validate_json((tmp_path / "v0" / "summary.json").read_text(encoding="utf-8"))
+    assert raw_v0.visual_pass_rate is None
+    assert raw_v0.results[0].vlm_score is None
+
     reloaded_v0 = load_eval_summaries(tmp_path, variants=["v0"])[0]
     assert reloaded_v0.visual_pass_rate == 0.5
     assert reloaded_v0.avg_vlm_score == 6.5
 
     ablation_md = render_ablation_markdown([graded_v0, graded_v2])
-    assert "Render Pass Rate" in ablation_md
-    assert "Visual Pass Rate" in ablation_md
+    assert "| Render Pass |" in ablation_md
+    assert "| Visual Pass |" in ablation_md
+    assert "Visual Pass 95% CI" in ablation_md
     assert "RENDER_ONLY (VLM 5)" in ablation_md
+    assert "VIS_PASS (VLM 8)" in ablation_md
+
+
+def test_wilson_ci_and_force_regrade_under_external_judge(tmp_path: Path) -> None:
+    from manim_harness.eval.runner import wilson_ci
+
+    assert wilson_ci(0, 0) == (0.0, 0.0)
+    lo, hi = wilson_ci(48, 60)
+    assert 0.67 < lo < 0.80 < hi < 0.90
+
+    v2_dir = tmp_path / "v2" / "t1"
+    v2_dir.mkdir(parents=True)
+    mp4 = v2_dir / "GeneratedScene.mp4"
+    mp4.write_bytes(b"mp4-v2")
+
+    v2_summary = EvalSummary(
+        variant="v2",
+        model="deepseek/deepseek-flash",
+        benchmark_name="manim_bench_v1.json",
+        memory_frozen=True,
+        memory_entries_at_start=40,
+        total_tasks=1,
+        passed_count=1,
+        pass_at_1_count=1,
+        pass_at_1_rate=1.0,
+        pass_overall_rate=1.0,
+        avg_attempts=1.0,
+        total_precheck_catches=0,
+        avg_precheck_ms=0.0,
+        avg_render_seconds=2.0,
+        total_prompt_tokens=100,
+        total_completion_tokens=200,
+        results=[
+            TaskEvalResult(
+                task_id="t1",
+                difficulty="hard",
+                category="ml",
+                status="succeeded",
+                passed=True,
+                passed_at_1=True,
+                attempts=1,
+                vlm_score=9,
+                visual_passed=True,
+                video_path=str(mp4),
+            )
+        ],
+    )
+    tasks_by_id = {"t1": BenchmarkTask(id="t1", difficulty="hard", category="ml", prompt="P1")}
+
+    mock_judge = MagicMock()
+    mock_judge.model = "gemini/gemini-2.5-flash"
+    mock_judge.review.return_value = VLMReviewResult(passed=False, score=6, issues=["Missing arrow"])
+
+    # force=False preserves existing v2 score; force=True re-grades under external judge
+    kept = grade_summary_with_vlm(v2_summary.model_copy(deep=True), tasks_by_id, mock_judge, tmp_path, force=False)
+    assert kept.results[0].vlm_score == 9
+    assert mock_judge.review.call_count == 0
+
+    regraded = grade_summary_with_vlm(v2_summary, tasks_by_id, mock_judge, tmp_path, force=True)
+    assert mock_judge.review.call_count == 1
+    assert regraded.judge_model == "gemini/gemini-2.5-flash"
+    assert regraded.results[0].vlm_score == 6
+    assert regraded.results[0].visual_passed is False
+    assert regraded.visual_pass_rate == 0.0
+
+    md = render_ablation_markdown([regraded])
+    assert "**Benchmark**: `manim_bench_v1.json`" in md
+    assert "**Visual Judge**: `gemini/gemini-2.5-flash`" in md
+    assert "frozen=True, entries_at_start=40" in md
+    assert "Visual Pass 95% CI" in md

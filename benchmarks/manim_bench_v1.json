@@ -1,0 +1,1574 @@
+[
+  {
+    "id": "mb001_show_increasing_subsets_scene",
+    "difficulty": "easy",
+    "category": "geometry",
+    "prompt": "Display a dot, a square, and a triangle grouped together on screen. Then animate them appearing one by one in order, gradually revealing the full group.",
+    "expected_concepts": [
+      "Scene",
+      "VGroup",
+      "Dot",
+      "Square",
+      "Triangle",
+      "ShowIncreasingSubsets"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "ShowIncreasingSubsetsScene",
+    "reference_code": "from manim import *\n\nclass ShowIncreasingSubsetsScene(Scene):\n    def construct(self):\n        p = VGroup(Dot(), Square(), Triangle())\n        self.add(p)\n        self.play(ShowIncreasingSubsets(p))\n        self.wait()"
+  },
+  {
+    "id": "mb002_angle_example",
+    "difficulty": "medium",
+    "category": "plotting_axes",
+    "prompt": "Display eight diagrams arranged in a 2×4 grid, each showing two diagonal lines intersecting at various angles. Each diagram highlights a different angle between the lines using a curved arc, with variations in radius, quadrant placement, stroke width, color, and whether the smaller or larger angle is shown. Each diagram is enclosed in a light rectangular frame for clarity.",
+    "expected_concepts": [
+      "Scene",
+      "Line",
+      "Angle",
+      "VGroup",
+      "SurroundingRectangle"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "AngleExample",
+    "reference_code": "from manim import *\n\nclass AngleExample(Scene):\n    def construct(self):\n        line1 = Line( LEFT + (1/3) * UP, RIGHT + (1/3) * DOWN )\n        line2 = Line( DOWN + (1/3) * RIGHT, UP + (1/3) * LEFT )\n        angles = [\n            Angle(line1, line2),\n            Angle(line1, line2, radius=0.4, quadrant=(1,-1), other_angle=True),\n            Angle(line1, line2, radius=0.5, quadrant=(-1,1), stroke_width=8, other_angle=True),\n            Angle(line1, line2, radius=0.7, quadrant=(-1,-1), color=RED),\n            Angle(line1, line2, other_angle=True),\n            Angle(line1, line2, radius=0.4, quadrant=(1,-1)),\n            Angle(line1, line2, radius=0.5, quadrant=(-1,1), stroke_width=8),\n            Angle(line1, line2, radius=0.7, quadrant=(-1,-1), color=RED, other_angle=True),\n        ]\n        plots = VGroup()\n        for angle in angles:\n            plot=VGroup(line1.copy(),line2.copy(), angle)\n            plots.add(VGroup(plot,SurroundingRectangle(plot, buff=0.3)))\n        plots.arrange_in_grid(rows=2,buff=1)\n        self.add(plots)"
+  },
+  {
+    "id": "mb003_unwrite_reverse_false",
+    "difficulty": "easy",
+    "category": "text_tex",
+    "prompt": "Display the text “Alice and Bob” in large font on the screen, then animate it being erased in the original writing order, as if unwriting it from start to end.",
+    "expected_concepts": [
+      "Scene",
+      "Tex",
+      "Unwrite"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "UnwriteReverseFalse",
+    "reference_code": "from manim import *\n\nclass UnwriteReverseFalse(Scene):\n    def construct(self):\n        text = Tex(\"Alice and Bob\").scale(3)\n        self.add(text)\n        self.play(Unwrite(text, reverse=False))"
+  },
+  {
+    "id": "mb004_get_rows_example",
+    "difficulty": "easy",
+    "category": "tables_matrices",
+    "prompt": "Display a 2×2 table with row and column labels. A rectangle is drawn around the first row, visually highlighting both cells in that row, including the row heading.",
+    "expected_concepts": [
+      "Scene",
+      "Table",
+      "Text",
+      "SurroundingRectangle"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "GetRowsExample",
+    "reference_code": "from manim import *\n\nclass GetRowsExample(Scene):\n    def construct(self):\n        table = Table(\n            [[\"First\", \"Second\"],\n            [\"Third\",\"Fourth\"]],\n            row_labels=[Text(\"R1\"), Text(\"R2\")],\n            col_labels=[Text(\"C1\"), Text(\"C2\")])\n        table.add(SurroundingRectangle(table.get_rows()[1]))\n        self.add(table)"
+  },
+  {
+    "id": "mb005_dodecahedron_scene",
+    "difficulty": "easy",
+    "category": "3d_geometry",
+    "prompt": "Display a 3D dodecahedron—a twelve-faced polyhedron—centered in the scene. The camera is angled at 75° vertically and 30° horizontally to provide a clear, tilted view of the shape, showcasing its three-dimensional structure.",
+    "expected_concepts": [
+      "ThreeDScene",
+      "Dodecahedron"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "DodecahedronScene",
+    "reference_code": "from manim import *\n\nclass DodecahedronScene(ThreeDScene):\n    def construct(self):\n        self.set_camera_orientation(phi=75 * DEGREES, theta=30 * DEGREES)\n        obj = Dodecahedron()\n        self.add(obj)"
+  },
+  {
+    "id": "mb006_flash_on_circle",
+    "difficulty": "easy",
+    "category": "geometry",
+    "prompt": "Display a circle on the screen. Then animate a red flash effect radiating outward from the circle with 30 lines, a slightly larger flash radius than the circle, and a quick burst animation that lasts 2 seconds using a fast-start easing function.",
+    "expected_concepts": [
+      "Scene",
+      "Circle",
+      "Flash",
+      "rush_from"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "FlashOnCircle",
+    "reference_code": "from manim import *\n\nclass FlashOnCircle(Scene):\n    def construct(self):\n        radius = 2\n        circle = Circle(radius)\n        self.add(circle)\n        self.play(Flash(\n            circle, line_length=1,\n            num_lines=30, color=RED,\n            flash_radius=radius+SMALL_BUFF,\n            time_width=0.3, run_time=2,\n            rate_func = rush_from\n        ))"
+  },
+  {
+    "id": "mb007_speed_modifier_updater_example",
+    "difficulty": "medium",
+    "category": "updater_motion",
+    "prompt": "Display a dot on the far left side of the screen. It begins moving smoothly to the right, but its speed varies over time: it starts at normal speed, slows down significantly during the middle portion of the animation, then returns to normal speed. This speed variation is controlled by a modifier that affects the dot's motion continuously throughout the animation.",
+    "expected_concepts": [
+      "Scene",
+      "Dot",
+      "ChangeSpeed",
+      "Wait"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "SpeedModifierUpdaterExample",
+    "reference_code": "from manim import *\n\nclass SpeedModifierUpdaterExample(Scene):\n    def construct(self):\n        a = Dot().shift(LEFT * 4)\n        self.add(a)\n\n        ChangeSpeed.add_updater(a, lambda x, dt: x.shift(RIGHT * 4 * dt))\n        self.play(\n            ChangeSpeed(\n                Wait(2),\n                speedinfo={0.4: 1, 0.5: 0.2, 0.8: 0.2, 1: 1},\n                affects_speed_updaters=True,\n            )\n        )"
+  },
+  {
+    "id": "mb008_point_cloud_dot_example",
+    "difficulty": "easy",
+    "category": "animation",
+    "prompt": "Display three point cloud dots arranged horizontally. The first is red with default styling, the second is larger with a thicker outline, and the third has a lower point density, making it appear more sparse. All three are shown together as a grouped visual comparison.",
+    "expected_concepts": [
+      "Scene",
+      "PointCloudDot",
+      "Group"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "PointCloudDotExample",
+    "reference_code": "from manim import *\n\nclass PointCloudDotExample(Scene):\n    def construct(self):\n        cloud_1 = PointCloudDot(color=RED)\n        cloud_2 = PointCloudDot(stroke_width=4, radius=1)\n        cloud_3 = PointCloudDot(density=15)\n\n        group = Group(cloud_1, cloud_2, cloud_3).arrange()\n        self.add(group)"
+  },
+  {
+    "id": "mb009_background_screen",
+    "difficulty": "easy",
+    "category": "animation",
+    "prompt": "Set the background color of the scene to white using two equivalent configuration methods: one by directly assigning to config.background_color, and the other by using dictionary-style access with config[\"background_color\"].",
+    "expected_concepts": [
+      "config",
+      "Scene"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "BackgroundScreen",
+    "reference_code": "from manim import *\nconfig.background_color = WHITE\nconfig[\"background_color\"] = WHITE\n\nclass BackgroundScreen(Scene):\n    def construct(self):\n        self.wait()"
+  },
+  {
+    "id": "mb010_coords_to_point_example",
+    "difficulty": "medium",
+    "category": "plotting_axes",
+    "prompt": "Display a coordinate system with labeled axes and grid lines. A green dot is placed at the point (2, 2) relative to the axes, with dashed guide lines extending from the axes to the dot. A red dot is also placed at the same (2, 2) location, but relative to the scene's default coordinate system. This illustrates the difference between placing objects using axis-based coordinates versus scene-based coordinates.",
+    "expected_concepts": [
+      "Scene",
+      "Axes",
+      "Dot",
+      "NumberPlane"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "CoordsToPointExample",
+    "reference_code": "from manim import *\n\nclass CoordsToPointExample(Scene):\n    def construct(self):\n        ax = Axes().add_coordinates()\n\n        # a dot with respect to the axes\n        dot_axes = Dot(ax.coords_to_point(2, 2), color=GREEN)\n        lines = ax.get_lines_to_point(ax.c2p(2,2))\n\n        # a dot with respect to the scene\n        # the default plane corresponds to the coordinates of the scene.\n        plane = NumberPlane()\n        dot_scene = Dot((2,2,0), color=RED)\n\n        self.add(plane, dot_scene, ax, dot_axes, lines)"
+  },
+  {
+    "id": "mb011_fade_in_example",
+    "difficulty": "easy",
+    "category": "transform_animation",
+    "prompt": "Display a dot positioned at the upper left. Then animate the text “FadeIn with shift or target_position and scale” appearing in four parts: the first part fades in normally, the second fades in while shifting upward, the third fades in while moving toward the dot, and the fourth fades in while scaling up. Each part appears with a delay between them.",
+    "expected_concepts": [
+      "Scene",
+      "Dot",
+      "Tex",
+      "FadeIn",
+      "AnimationGroup"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "FadeInExample",
+    "reference_code": "from manim import *\n\nclass FadeInExample(Scene):\n    def construct(self):\n        dot = Dot(UP * 2 + LEFT)\n        self.add(dot)\n        tex = Tex(\n            \"FadeIn with \", \"shift \", r\" or target\\_position\", \" and scale\"\n        ).scale(1)\n        animations = [\n            FadeIn(tex[0]),\n            FadeIn(tex[1], shift=DOWN),\n            FadeIn(tex[2], target_position=dot),\n            FadeIn(tex[3], scale=1.5),\n        ]\n        self.play(AnimationGroup(*animations, lag_ratio=0.5))"
+  },
+  {
+    "id": "mb012_useful_annotations",
+    "difficulty": "easy",
+    "category": "text_tex",
+    "prompt": "Display a vertical sequence of annotation elements centered on screen: \n\n- A plain dot\n- A dot with an annotation ring\n- A dot labeled \"ii\"\n- A dot labeled with an orange Greek letter alpha\n- A large left-to-right curved arrow bending downward\n- A left-to-right curved arrow bending upward\n- Lastly, a double-headed curved arrow pointing right.\n\nEach of the above element is evenly spaced vertically.",
+    "expected_concepts": [
+      "Scene",
+      "Dot",
+      "AnnotationDot",
+      "LabeledDot",
+      "MathTex",
+      "CurvedArrow",
+      "CurvedDoubleArrow"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "UsefulAnnotations",
+    "reference_code": "from manim import *\n\nclass UsefulAnnotations(Scene):\n    def construct(self):\n        m0 = Dot()\n        m1 = AnnotationDot()\n        m2 = LabeledDot(\"ii\")\n        m3 = LabeledDot(MathTex(r\"\\alpha\").set_color(ORANGE))\n        m4 = CurvedArrow(2*LEFT, 2*RIGHT, radius= -5)\n        m5 = CurvedArrow(2*LEFT, 2*RIGHT, radius= 8)\n        m6 = CurvedDoubleArrow(ORIGIN, 2*RIGHT)\n\n        self.add(m0, m1, m2, m3, m4, m5, m6)\n        for i, mobj in enumerate(self.mobjects):\n            mobj.shift(DOWN * (i-3))"
+  },
+  {
+    "id": "mb013_ellipse_example",
+    "difficulty": "easy",
+    "category": "geometry",
+    "prompt": "Display two ellipses arranged horizontally: a tall blue ellipse on the left and a wide dark blue ellipse on the right, with space between them.",
+    "expected_concepts": [
+      "Scene",
+      "Ellipse",
+      "Group"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "EllipseExample",
+    "reference_code": "from manim import *\n\nclass EllipseExample(Scene):\n    def construct(self):\n        ellipse_1 = Ellipse(width=2.0, height=4.0, color=BLUE_B)\n        ellipse_2 = Ellipse(width=4.0, height=1.0, color=BLUE_D)\n        ellipse_group = Group(ellipse_1,ellipse_2).arrange(buff=1)\n        self.add(ellipse_group)"
+  },
+  {
+    "id": "mb014_example_torus",
+    "difficulty": "easy",
+    "category": "3d_geometry",
+    "prompt": "Display a 3D scene with a coordinate axis system and a torus (doughnut-shaped surface) centered in the scene. The camera is angled from above and slightly to the side to provide a clear view of the torus's circular structure.",
+    "expected_concepts": [
+      "ThreeDScene",
+      "ThreeDAxes",
+      "Torus"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "ExampleTorus",
+    "reference_code": "from manim import *\n\nclass ExampleTorus(ThreeDScene):\n    def construct(self):\n        axes = ThreeDAxes()\n        torus = Torus()\n        self.set_camera_orientation(phi=75 * DEGREES, theta=30 * DEGREES)\n        self.add(axes, torus)"
+  },
+  {
+    "id": "mb015_show_write_reversed",
+    "difficulty": "easy",
+    "category": "text_tex",
+    "prompt": "Display the word “Hello” in large text on the screen, animating it being written out in reverse order, from the last letter to the first, while keeping the text visible after the animation completes.",
+    "expected_concepts": [
+      "Scene",
+      "Write",
+      "Text"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "ShowWriteReversed",
+    "reference_code": "from manim import *\n\nclass ShowWriteReversed(Scene):\n    def construct(self):\n        self.play(Write(Text(\"Hello\", font_size=144), reverse=True, remover=False))"
+  },
+  {
+    "id": "mb016_arc_shape_iris",
+    "difficulty": "medium",
+    "category": "geometry",
+    "prompt": "Display a group of concentric circles, each with increasing radius and a different color from dark brown through various shades of blue, teal, green, and yellow. The circles are centered on the screen, creating a layered, iris-like visual effect.",
+    "expected_concepts": [
+      "Scene",
+      "VGroup",
+      "Circle"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "ArcShapeIris",
+    "reference_code": "from manim import *\n\nclass ArcShapeIris(Scene):\n    def construct(self):\n        colors = [DARK_BROWN, BLUE_E, BLUE_D, BLUE_A, TEAL_B, GREEN_B, YELLOW_E]\n        radius = [1 + rad * 0.1 for rad in range(len(colors))]\n\n        circles_group = VGroup()\n\n        # zip(radius, color) makes the iterator [(radius[i], color[i]) for i in range(radius)]\n        circles_group.add(*[Circle(radius=rad, stroke_width=10, color=col)\n                            for rad, col in zip(radius, colors)])\n        self.add(circles_group)"
+  },
+  {
+    "id": "mb017_fade_transform_submobjects",
+    "difficulty": "medium",
+    "category": "transform_animation",
+    "prompt": "Display two groups of shapes: on the upper left, a square and a circle shifted diagonally; on the upper right, a circle and a triangle also shifted diagonally. Below each group is a copy of the same arrangement.\n\nFirst, both upper groups fade in. Then:\n\n- The upper left group transforms into the upper right group using a smooth fade transition.\n- The lower left group transforms into the lower right group using a piecewise fade, where each individual shape fades and morphs into its corresponding target.\n\nFinally, all shapes fade out together.",
+    "expected_concepts": [
+      "Scene",
+      "VGroup",
+      "Square",
+      "Circle",
+      "Triangle",
+      "FadeIn",
+      "FadeTransform",
+      "FadeTransformPieces"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "FadeTransformSubmobjects",
+    "reference_code": "from manim import *\n\nclass FadeTransformSubmobjects(Scene):\n    def construct(self):\n        src = VGroup(Square(), Circle().shift(LEFT + UP))\n        src.shift(3*LEFT + 2*UP)\n        src_copy = src.copy().shift(4*DOWN)\n\n        target = VGroup(Circle(), Triangle().shift(RIGHT + DOWN))\n        target.shift(3*RIGHT + 2*UP)\n        target_copy = target.copy().shift(4*DOWN)\n\n        self.play(FadeIn(src), FadeIn(src_copy))\n        self.play(\n            FadeTransform(src, target),\n            FadeTransformPieces(src_copy, target_copy)\n        )\n        self.play(*[FadeOut(mobj) for mobj in self.mobjects])"
+  },
+  {
+    "id": "mb018_using_flash",
+    "difficulty": "easy",
+    "category": "text_tex",
+    "prompt": "Display the text “Flash the dot below:” at the top of the screen with a yellow dot positioned below it. Then animate a flashing effect around the dot to draw attention to it.",
+    "expected_concepts": [
+      "Scene",
+      "Dot",
+      "Tex",
+      "Flash"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "UsingFlash",
+    "reference_code": "from manim import *\n\nclass UsingFlash(Scene):\n    def construct(self):\n        dot = Dot(color=YELLOW).shift(DOWN)\n        self.add(Tex(\"Flash the dot below:\"), dot)\n        self.play(Flash(dot))\n        self.wait()"
+  },
+  {
+    "id": "mb019_example_prism",
+    "difficulty": "easy",
+    "category": "3d_geometry",
+    "prompt": "Display a 3D scene with the camera angled from above and to the side. Show a small rectangular prism rotated onto its side, and a larger rectangular prism positioned to its right. Both prisms are static and appear simultaneously in the scene.",
+    "expected_concepts": [
+      "ThreeDScene",
+      "Prism"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "ExamplePrism",
+    "reference_code": "from manim import *\n\nclass ExamplePrism(ThreeDScene):\n    def construct(self):\n        self.set_camera_orientation(phi=60 * DEGREES, theta=150 * DEGREES)\n        prismSmall = Prism(dimensions=[1, 2, 3]).rotate(PI / 2)\n        prismLarge = Prism(dimensions=[1.5, 3, 4.5]).move_to([2, 0, 0])\n        self.add(prismSmall, prismLarge)"
+  },
+  {
+    "id": "mb020_implicit_function_example",
+    "difficulty": "medium",
+    "category": "plotting_axes",
+    "prompt": "Display a yellow curve representing the implicit function defined by the equation \\( x y^2 - x^2 y - 2 = 0 \\), overlaid on a coordinate grid. The graph and the number plane appear together without animation.",
+    "expected_concepts": [
+      "Scene",
+      "ImplicitFunction",
+      "NumberPlane"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "ImplicitFunctionExample",
+    "reference_code": "from manim import *\n\nclass ImplicitFunctionExample(Scene):\n    def construct(self):\n        graph = ImplicitFunction(\n            lambda x, y: x * y ** 2 - x ** 2 * y - 2,\n            color=YELLOW\n        )\n        self.add(NumberPlane(), graph)"
+  },
+  {
+    "id": "mb021_broadcast_example",
+    "difficulty": "easy",
+    "category": "geometry",
+    "prompt": "Display a large teal circle centered on the screen, then animate a radiating ripple effect that emanates outward from the circle, creating the impression of a broadcast or signal being sent from its center.",
+    "expected_concepts": [
+      "Scene",
+      "Circle",
+      "Broadcast"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "BroadcastExample",
+    "reference_code": "from manim import *\n\nclass BroadcastExample(Scene):\n    def construct(self):\n        mob = Circle(radius=4, color=TEAL_A)\n        self.play(Broadcast(mob))"
+  },
+  {
+    "id": "mb022_spin_in_from_nothing_example",
+    "difficulty": "easy",
+    "category": "geometry",
+    "prompt": "Display three squares arranged in a row. Animate the first square spinning into view from nothing with a default rotation. Then animate the second square spinning in with a full 360-degree rotation. Finally, animate the third square spinning into view with its center point highlighted in red.",
+    "expected_concepts": [
+      "Scene",
+      "Square",
+      "VGroup",
+      "SpinInFromNothing"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "SpinInFromNothingExample",
+    "reference_code": "from manim import *\n\nclass SpinInFromNothingExample(Scene):\n    def construct(self):\n        squares = [Square() for _ in range(3)]\n        VGroup(*squares).set_x(0).arrange(buff=2)\n        self.play(SpinInFromNothing(squares[0]))\n        self.play(SpinInFromNothing(squares[1], angle=2 * PI))\n        self.play(SpinInFromNothing(squares[2], point_color=RED))"
+  },
+  {
+    "id": "mb023_variable_example",
+    "difficulty": "medium",
+    "category": "updater_motion",
+    "prompt": "Display two on-screen variables: one labeled “x” and the other “x²”, both showing values with three decimal places. Initially, “x” is set to 2.0 and “x²” to 4.0. As “x” animates smoothly to 5.0 over two seconds, “x²” updates in real time to reflect the square of “x”, maintaining a dynamic link between the two values.",
+    "expected_concepts": [
+      "Scene",
+      "Variable",
+      "Group",
+      "linear"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "VariableExample",
+    "reference_code": "from manim import *\n\nclass VariableExample(Scene):\n    def construct(self):\n        start = 2.0\n\n        x_var = Variable(start, 'x', num_decimal_places=3)\n        sqr_var = Variable(start**2, 'x^2', num_decimal_places=3)\n        Group(x_var, sqr_var).arrange(DOWN)\n\n        sqr_var.add_updater(lambda v: v.tracker.set_value(x_var.tracker.get_value()**2))\n\n        self.add(x_var, sqr_var)\n        self.play(x_var.tracker.animate.set_value(5), run_time=2, rate_func=linear)\n        self.wait(0.1)"
+  },
+  {
+    "id": "mb024_brace_bp_example",
+    "difficulty": "easy",
+    "category": "plotting_axes",
+    "prompt": "Display a coordinate grid using a number plane. Then, create a brace between two points: one at the origin and the other at position (1, 2). The brace appears connecting these two points diagonally, and the scene pauses for two seconds to show the result.",
+    "expected_concepts": [
+      "Scene",
+      "BraceBetweenPoints",
+      "Create",
+      "NumberPlane"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "BraceBPExample",
+    "reference_code": "from manim import *\n\nclass BraceBPExample(Scene):\n    def construct(self):\n        p1 = [0,0,0]\n        p2 = [1,2,0]\n        brace = BraceBetweenPoints(p1,p2)\n        self.play(Create(NumberPlane()))\n        self.play(Create(brace))\n        self.wait(2)"
+  },
+  {
+    "id": "mb025_matrix_examples",
+    "difficulty": "medium",
+    "category": "tables_matrices",
+    "prompt": "Display six different matrix styles arranged in a grid:\n\n- The first is a 2×2 matrix with elements including the symbol \\( \\pi \\), enclosed in square brackets.\n- The second is a 2×3 matrix with custom spacing and curly braces as brackets. The second column is highlighted with a surrounding rectangle.\n- The third is a 2×2 matrix with elements aligned to the upper-left corner, enclosed in parentheses.\n- The fourth is a 2×2 matrix enclosed in angle brackets.\n- The fifth is a 2×2 matrix with each column colored differently (red and green).\n- The sixth is a 2×2 matrix with each row colored differently (red and green).\n\nAll matrices appear on screen simultaneously without animation.",
+    "expected_concepts": [
+      "Scene",
+      "Matrix",
+      "SurroundingRectangle",
+      "Group"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "MatrixExamples",
+    "reference_code": "from manim import *\n\nclass MatrixExamples(Scene):\n    def construct(self):\n        m0 = Matrix([[2, r\"\\pi\"], [-1, 1]])\n        m1 = Matrix([[2, 0, 4], [-1, 1, 5]],\n            v_buff=1.3,\n            h_buff=0.8,\n            bracket_h_buff=SMALL_BUFF,\n            bracket_v_buff=SMALL_BUFF,\n            left_bracket=r\"\\{\",\n            right_bracket=r\"\\}\")\n        m1.add(SurroundingRectangle(m1.get_columns()[1]))\n        m2 = Matrix([[2, 1], [-1, 3]],\n            element_alignment_corner=UL,\n            left_bracket=\"(\",\n            right_bracket=\")\")\n        m3 = Matrix([[2, 1], [-1, 3]],\n            left_bracket=r\"\\langle\",\n            right_bracket=r\"\\rangle\")\n        m4 = Matrix([[2, 1], [-1, 3]],\n        ).set_column_colors(RED, GREEN)\n        m5 = Matrix([[2, 1], [-1, 3]],\n        ).set_row_colors(RED, GREEN)\n        g = Group(\n            m0,m1,m2,m3,m4,m5\n        ).arrange_in_grid(buff=2)\n        self.add(g)"
+  },
+  {
+    "id": "mb026_index_labels_math_tex",
+    "difficulty": "easy",
+    "category": "text_tex",
+    "prompt": "Display the binomial coefficient \\( \\binom{2n}{n+2} \\) in large font. Index labels are added to each character in the expression for reference. The characters \"2n\" in the numerator are colored yellow, and \"n+2\" in the denominator are colored red.",
+    "expected_concepts": [
+      "Scene",
+      "MathTex",
+      "index_labels"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "IndexLabelsMathTex",
+    "reference_code": "from manim import *\n\nclass IndexLabelsMathTex(Scene):\n    def construct(self):\n        text = MathTex(r\"\\binom{2n}{n+2}\", font_size=96)\n\n        # index the first (and only) term of the MathTex mob\n        self.add(index_labels(text[0]))\n\n        text[0][1:3].set_color(YELLOW)\n        text[0][3:6].set_color(RED)\n        self.add(text)"
+  },
+  {
+    "id": "mb027_animation_override_example",
+    "difficulty": "medium",
+    "category": "text_tex",
+    "prompt": "Display a circle containing the text “hello!” centered inside it. The circle and text are drawn together. Then, the text is smoothly removed using an animation, leaving only the circle visible. Afterward, the scene pauses briefly.",
+    "expected_concepts": [
+      "VGroup",
+      "Circle",
+      "override_animate",
+      "Uncreate",
+      "Scene",
+      "Text",
+      "Create"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "AnimationOverrideExample",
+    "reference_code": "from manim import *\n\nclass CircleWithContent(VGroup):\n    def __init__(self, content):\n        super().__init__()\n        self.circle = Circle()\n        self.content = content\n        self.add(self.circle, content)\n        content.move_to(self.circle.get_center())\n\n    def clear_content(self):\n        self.remove(self.content)\n        self.content = None\n\n    @override_animate(clear_content)\n    def _clear_content_animation(self, anim_args=None):\n        if anim_args is None:\n            anim_args = {}\n        anim = Uncreate(self.content, **anim_args)\n        self.clear_content()\n        return anim\n\nclass AnimationOverrideExample(Scene):\n    def construct(self):\n        t = Text(\"hello!\")\n        my_mobject = CircleWithContent(t)\n        self.play(Create(my_mobject))\n        self.play(my_mobject.animate.clear_content())\n        self.wait()"
+  },
+  {
+    "id": "mb028_get_entries_without_labels_example",
+    "difficulty": "easy",
+    "category": "tables_matrices",
+    "prompt": "Display a 2×2 table with row and column labels. Each of the four cell entries is colored differently—blue, green, yellow, and red. The bottom-right cell is also rotated upside down, while the labels remain unchanged.",
+    "expected_concepts": [
+      "Scene",
+      "Table",
+      "Text"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "GetEntriesWithoutLabelsExample",
+    "reference_code": "from manim import *\n\nclass GetEntriesWithoutLabelsExample(Scene):\n    def construct(self):\n        table = Table(\n            [[\"First\", \"Second\"],\n            [\"Third\",\"Fourth\"]],\n            row_labels=[Text(\"R1\"), Text(\"R2\")],\n            col_labels=[Text(\"C1\"), Text(\"C2\")])\n        ent = table.get_entries_without_labels()\n        colors = [BLUE, GREEN, YELLOW, RED]\n        for k in range(len(colors)):\n            ent[k].set_color(colors[k])\n        table.get_entries_without_labels((2,2)).rotate(PI)\n        self.add(table)"
+  },
+  {
+    "id": "mb029_angle_from_three_points_example",
+    "difficulty": "medium",
+    "category": "geometry",
+    "prompt": "Display two angles formed at the origin: one standard angle between the upward and leftward directions, and a larger red angle with a thicker stroke between the diagonal upper-left and rightward directions, drawn in the opposite (reflex) direction.",
+    "expected_concepts": [
+      "Scene",
+      "Angle"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "AngleFromThreePointsExample",
+    "reference_code": "from manim import *\n\nclass AngleFromThreePointsExample(Scene):\n    def construct(self):\n        sample_angle = Angle.from_three_points(UP, ORIGIN, LEFT)\n        red_angle = Angle.from_three_points(LEFT + UP, ORIGIN, RIGHT, radius=.8, quadrant=(-1,-1), color=RED, stroke_width=8, other_angle=True)\n        self.add(red_angle, sample_angle)"
+  },
+  {
+    "id": "mb030_underline_example",
+    "difficulty": "medium",
+    "category": "text_tex",
+    "prompt": "Display five lines of styled text arranged vertically:\n\n1. The first line shows the word \"bla\" with a green double underline.\n2. The second line displays \"xxx\" with a green single underline, followed by \"aabb\" in a yellow-to-red gradient, and ending with \"y\".\n3. The third line is similar to the second, but the gradient on \"aabb\" is offset slightly to the left, altering the color transition.\n4. The fourth line shows \"xxx\" with a green double underline, followed by \"aabb\" in a yellow-to-red gradient, and ending with \"y\".\n5. The fifth line is like the fourth, but the gradient on \"aabb\" is offset further to the left, shifting the gradient effect more noticeably.\n\nAll lines are centered and stacked vertically on the screen.",
+    "expected_concepts": [
+      "Scene",
+      "MarkupText",
+      "VGroup"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "UnderlineExample",
+    "reference_code": "from manim import *\n\nclass UnderlineExample(Scene):\n    def construct(self):\n        text1 = MarkupText(\n            '<span underline=\"double\" underline_color=\"green\">bla</span>'\n        )\n        text2 = MarkupText(\n            '<span underline=\"single\" underline_color=\"green\">xxx</span><gradient from=\"#ffff00\" to=\"RED\">aabb</gradient>y'\n        )\n        text3 = MarkupText(\n            '<span underline=\"single\" underline_color=\"green\">xxx</span><gradient from=\"#ffff00\" to=\"RED\" offset=\"-1\">aabb</gradient>y'\n        )\n        text4 = MarkupText(\n            '<span underline=\"double\" underline_color=\"green\">xxx</span><gradient from=\"#ffff00\" to=\"RED\">aabb</gradient>y'\n        )\n        text5 = MarkupText(\n            '<span underline=\"double\" underline_color=\"green\">xxx</span><gradient from=\"#ffff00\" to=\"RED\" offset=\"-2\">aabb</gradient>y'\n        )\n        group = VGroup(text1, text2, text3, text4, text5).arrange(DOWN)\n        self.add(group)"
+  },
+  {
+    "id": "mb031_circular_layout",
+    "difficulty": "medium",
+    "category": "graph_network",
+    "prompt": "Display a graph with six labeled nodes arranged in a circular layout. The nodes are connected by a combination of sequential and cross-linking edges, forming a loop with additional diagonal connections between non-adjacent nodes. This creates a visually dense and interconnected circular network.",
+    "expected_concepts": [
+      "Scene",
+      "Graph"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "CircularLayout",
+    "reference_code": "from manim import *\n\nclass CircularLayout(Scene):\n    def construct(self):\n        graph = Graph(\n            [1, 2, 3, 4, 5, 6],\n            [(1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 1), (5, 1), (1, 3), (3, 5)],\n            layout=\"circular\",\n            labels=True\n        )\n        self.add(graph)"
+  },
+  {
+    "id": "mb032_get_horizontal_lines_example",
+    "difficulty": "easy",
+    "category": "tables_matrices",
+    "prompt": "Display a 2×2 table with row and column labels. All horizontal lines in the table, including those separating rows and labels, are colored red to visually emphasize the row divisions.",
+    "expected_concepts": [
+      "Scene",
+      "Table",
+      "Text"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "GetHorizontalLinesExample",
+    "reference_code": "from manim import *\n\nclass GetHorizontalLinesExample(Scene):\n    def construct(self):\n        table = Table(\n            [[\"First\", \"Second\"],\n            [\"Third\",\"Fourth\"]],\n            row_labels=[Text(\"R1\"), Text(\"R2\")],\n            col_labels=[Text(\"C1\"), Text(\"C2\")])\n        table.get_horizontal_lines().set_color(RED)\n        self.add(table)"
+  },
+  {
+    "id": "mb033_tangent_animation",
+    "difficulty": "hard",
+    "category": "plotting_axes",
+    "prompt": "Display a coordinate grid with a red sine curve plotted across it. A blue dot moves smoothly along the curve from left to right, while a yellow tangent line dynamically updates to stay tangent to the curve at the dot’s position. The animation visually demonstrates how the tangent line changes as it follows the sine wave.",
+    "expected_concepts": [
+      "Scene",
+      "Axes",
+      "np",
+      "ValueTracker",
+      "always_redraw",
+      "Dot",
+      "TangentLine",
+      "linear"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Advanced",
+    "scene_name": "TangentAnimation",
+    "reference_code": "from manim import *\n\nclass TangentAnimation(Scene):\n    def construct(self):\n        ax = Axes()\n        sine = ax.plot(np.sin, color=RED)\n        alpha = ValueTracker(0)\n        point = always_redraw(\n            lambda: Dot(\n                sine.point_from_proportion(alpha.get_value()),\n                color=BLUE\n            )\n        )\n        tangent = always_redraw(\n            lambda: TangentLine(\n                sine,\n                alpha=alpha.get_value(),\n                color=YELLOW,\n                length=4\n            )\n        )\n        self.add(ax, sine, point, tangent)\n        self.play(alpha.animate.set_value(1), rate_func=linear, run_time=2)"
+  },
+  {
+    "id": "mb034_add_highlighted_cell_example",
+    "difficulty": "easy",
+    "category": "tables_matrices",
+    "prompt": "Display a 2×2 table with row and column labels. The bottom-right cell is highlighted in green to draw attention, while the rest of the table remains unhighlighted.",
+    "expected_concepts": [
+      "Scene",
+      "Table",
+      "Text"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "AddHighlightedCellExample",
+    "reference_code": "from manim import *\n\nclass AddHighlightedCellExample(Scene):\n    def construct(self):\n        table = Table(\n            [[\"First\", \"Second\"],\n            [\"Third\",\"Fourth\"]],\n            row_labels=[Text(\"R1\"), Text(\"R2\")],\n            col_labels=[Text(\"C1\"), Text(\"C2\")])\n        table.add_highlighted_cell((2,2), color=GREEN)\n        self.add(table)"
+  },
+  {
+    "id": "mb035_change_bar_values_example",
+    "difficulty": "medium",
+    "category": "plotting_axes",
+    "prompt": "Display a bar chart with 11 bars representing values from -10 to 10 in increments of 2. After the chart appears, the bar values are updated to show the reversed sequence (from 10 down to -10). Each bar is labeled with its new value. The chart and updated labels appear without animation.",
+    "expected_concepts": [
+      "Scene",
+      "BarChart"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "ChangeBarValuesExample",
+    "reference_code": "from manim import *\n\nclass ChangeBarValuesExample(Scene):\n    def construct(self):\n        values=[-10, -8, -6, -4, -2, 0, 2, 4, 6, 8, 10]\n\n        chart = BarChart(\n            values,\n            y_range=[-10, 10, 2],\n            y_axis_config={\"font_size\": 24},\n        )\n        self.add(chart)\n\n        chart.change_bar_values(list(reversed(values)))\n        self.add(chart.get_bar_labels(font_size=24))"
+  },
+  {
+    "id": "mb036_get_z_axis_label_example",
+    "difficulty": "easy",
+    "category": "3d_geometry",
+    "prompt": "Display a 3D coordinate system with labeled axes. The z-axis is labeled with the text “\\( z \\)-label” using LaTeX formatting. The camera is set at an angled perspective to clearly show the 3D structure and the position of the z-axis label in space.",
+    "expected_concepts": [
+      "ThreeDScene",
+      "ThreeDAxes",
+      "Tex"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "GetZAxisLabelExample",
+    "reference_code": "from manim import *\n\nclass GetZAxisLabelExample(ThreeDScene):\n    def construct(self):\n        ax = ThreeDAxes()\n        lab = ax.get_z_axis_label(Tex(\"$z$-label\"))\n        self.set_camera_orientation(phi=2*PI/5, theta=PI/5)\n        self.add(ax, lab)"
+  },
+  {
+    "id": "mb037_example_point",
+    "difficulty": "easy",
+    "category": "animation",
+    "prompt": "Display a dense scatter of 400 small colored points randomly distributed across the screen. The points are placed in two overlapping patterns, each using different scaling factors for their grid-like placement. Each point is randomly colored red, green, blue, or yellow, creating a vibrant, speckled visual effect.",
+    "expected_concepts": [
+      "Scene",
+      "Point",
+      "np"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "ExamplePoint",
+    "reference_code": "from manim import *\n\nclass ExamplePoint(Scene):\n    def construct(self):\n        colorList = [RED, GREEN, BLUE, YELLOW]\n        for i in range(200):\n            point = Point(location=[0.63 * np.random.randint(-4, 4), 0.37 * np.random.randint(-4, 4), 0], color=np.random.choice(colorList))\n            self.add(point)\n        for i in range(200):\n            point = Point(location=[0.37 * np.random.randint(-4, 4), 0.63 * np.random.randint(-4, 4), 0], color=np.random.choice(colorList))\n            self.add(point)\n        self.add(point)"
+  },
+  {
+    "id": "mb038_determinant_of_a_matrix",
+    "difficulty": "easy",
+    "category": "tables_matrices",
+    "prompt": "Display a 2×2 matrix  \n\\[\n\\begin{bmatrix}\n2 & 0 \\\\\n-1 & 1\n\\end{bmatrix}\n\\]  \nfollowed by a determinant expression showing that its determinant is 3. Both the matrix and the determinant text appear on screen simultaneously without animation.",
+    "expected_concepts": [
+      "Scene",
+      "Matrix",
+      "get_det_text"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "DeterminantOfAMatrix",
+    "reference_code": "from manim import *\n\nclass DeterminantOfAMatrix(Scene):\n    def construct(self):\n        matrix = Matrix([\n            [2, 0],\n            [-1, 1]\n        ])\n\n        # scaling down the `det` string\n        det = get_det_text(matrix,\n                    determinant=3,\n                    initial_scale_factor=1)\n\n        # must add the matrix\n        self.add(matrix)\n        self.add(det)"
+  },
+  {
+    "id": "mb039_get_col_labels_example",
+    "difficulty": "easy",
+    "category": "tables_matrices",
+    "prompt": "Display a 2×2 table with row and column labels. The column labels “C1” and “C2” are each assigned a randomly chosen bright color, making them visually distinct from the rest of the table.",
+    "expected_concepts": [
+      "Scene",
+      "Table",
+      "Text",
+      "random_bright_color"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "GetColLabelsExample",
+    "reference_code": "from manim import *\n\nclass GetColLabelsExample(Scene):\n    def construct(self):\n        table = Table(\n            [[\"First\", \"Second\"],\n            [\"Third\",\"Fourth\"]],\n            row_labels=[Text(\"R1\"), Text(\"R2\")],\n            col_labels=[Text(\"C1\"), Text(\"C2\")])\n        lab = table.get_col_labels()\n        for item in lab:\n            item.set_color(random_bright_color())\n        self.add(table)"
+  },
+  {
+    "id": "mb040_para_surface",
+    "difficulty": "easy",
+    "category": "3d_geometry",
+    "prompt": "Display a 3D scene with a coordinate axis system and a curved surface resembling a twisted, vertically stretched ring. The surface is generated using a parametric function and appears in the center of the scene, with the camera angled from above and to the side to highlight its shape.",
+    "expected_concepts": [
+      "ThreeDScene",
+      "np",
+      "ThreeDAxes",
+      "Surface"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "ParaSurface",
+    "reference_code": "from manim import *\n\nclass ParaSurface(ThreeDScene):\n    def func(self, u, v):\n        return np.array([np.cos(u) * np.cos(v), np.cos(u) * np.sin(v), u])\n\n    def construct(self):\n        axes = ThreeDAxes(x_range=[-4,4], x_length=8)\n        surface = Surface(\n            lambda u, v: axes.c2p(*self.func(u, v)),\n            u_range=[-PI, PI],\n            v_range=[0, TAU],\n            resolution=8,\n        )\n        self.set_camera_orientation(theta=70 * DEGREES, phi=75 * DEGREES)\n        self.add(axes, surface)"
+  },
+  {
+    "id": "mb041_plot_example",
+    "difficulty": "medium",
+    "category": "plotting_axes",
+    "prompt": "Display three coordinate axes arranged in a triangular layout: one in the upper left, one in the upper right, and one along the bottom. Each axis shows a plot of the logarithmic function \\( y = \\log(x) \\), but with different rendering styles:\n\n- The top-left graph shows a smooth red curve with default interpolation.\n- The top-right graph displays a choppy orange curve due to disabled smoothing.\n- The bottom graph presents a highly detailed green curve using a very fine step size for better accuracy.\n\nThis scene visually compares the effects of interpolation and sampling density on graph quality.",
+    "expected_concepts": [
+      "Scene",
+      "Axes",
+      "VGroup",
+      "np"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "PlotExample",
+    "reference_code": "from manim import *\n\nclass PlotExample(Scene):\n    def construct(self):\n        # construct the axes\n        ax_1 = Axes(\n            x_range=[0.001, 6],\n            y_range=[-8, 2],\n            x_length=5,\n            y_length=3,\n            tips=False,\n        )\n        ax_2 = ax_1.copy()\n        ax_3 = ax_1.copy()\n\n        # position the axes\n        ax_1.to_corner(UL)\n        ax_2.to_corner(UR)\n        ax_3.to_edge(DOWN)\n        axes = VGroup(ax_1, ax_2, ax_3)\n\n        # create the logarithmic curves\n        def log_func(x):\n            return np.log(x)\n\n        # a curve without adjustments; poor interpolation.\n        curve_1 = ax_1.plot(log_func, color=PURE_RED)\n\n        # disabling interpolation makes the graph look choppy as not enough\n        # inputs are available\n        curve_2 = ax_2.plot(log_func, use_smoothing=False, color=ORANGE)\n\n        # taking more inputs of the curve by specifying a step for the\n        # x_range yields expected results, but increases rendering time.\n        curve_3 = ax_3.plot(\n            log_func, x_range=(0.001, 6, 0.001), color=PURE_GREEN\n        )\n\n        curves = VGroup(curve_1, curve_2, curve_3)\n\n        self.add(axes, curves)"
+  },
+  {
+    "id": "mb042_warp_square",
+    "difficulty": "hard",
+    "category": "transform_animation",
+    "prompt": "Display a square at the center of the screen, then animate it being warped by a complex exponential transformation. The square stretches and curves dramatically, creating a visually striking distortion that maps each point of the square through the exponential function in the complex plane.",
+    "expected_concepts": [
+      "Scene",
+      "Square",
+      "ApplyPointwiseFunction",
+      "complex_to_R3",
+      "np",
+      "R3_to_complex"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Advanced",
+    "scene_name": "WarpSquare",
+    "reference_code": "from manim import *\n\nclass WarpSquare(Scene):\n    def construct(self):\n        square = Square()\n        self.play(\n            ApplyPointwiseFunction(\n                lambda point: complex_to_R3(np.exp(R3_to_complex(point))), square\n            )\n        )\n        self.wait()"
+  },
+  {
+    "id": "mb043_disable_ligature",
+    "difficulty": "easy",
+    "category": "text_tex",
+    "prompt": "Display the phrase \"fl ligature\" twice in large font, stacked vertically with some spacing. The top version uses a typographic ligature for \"fl\", while the bottom version disables ligatures, showing the \"f\" and \"l\" as separate characters.",
+    "expected_concepts": [
+      "Scene",
+      "Text",
+      "Group"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "DisableLigature",
+    "reference_code": "from manim import *\n\nclass DisableLigature(Scene):\n    def construct(self):\n        li = Text(\"fl ligature\",font_size=96)\n        nli = Text(\"fl ligature\", disable_ligatures=True, font_size=96)\n        self.add(Group(li, nli).arrange(DOWN, buff=.8))"
+  },
+  {
+    "id": "mb044_lagged_start_map_example",
+    "difficulty": "medium",
+    "category": "transform_animation",
+    "prompt": "Display a grid of 35 dots arranged in 5 rows and 7 columns, with a title \"LaggedStartMap\" at the top. A yellow ripple effect animates across the dots and the title, where each element briefly changes to yellow and then returns to its original color. The effect is staggered with a lag ratio of 0.1, creating a wave-like motion.",
+    "expected_concepts": [
+      "Scene",
+      "Tex",
+      "VGroup",
+      "Dot",
+      "LaggedStartMap",
+      "ApplyMethod",
+      "there_and_back"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "LaggedStartMapExample",
+    "reference_code": "from manim import *\n\nclass LaggedStartMapExample(Scene):\n    def construct(self):\n        title = Tex(\"LaggedStartMap\").to_edge(UP, buff=LARGE_BUFF)\n        dots = VGroup(\n            *[Dot(radius=0.16) for _ in range(35)]\n            ).arrange_in_grid(rows=5, cols=7, buff=MED_LARGE_BUFF)\n        self.add(dots, title)\n\n        # Animate yellow ripple effect\n        for mob in dots, title:\n            self.play(LaggedStartMap(\n                ApplyMethod, mob,\n                lambda m : (m.set_color, YELLOW),\n                lag_ratio = 0.1,\n                rate_func = there_and_back,\n                run_time = 2\n            ))"
+  },
+  {
+    "id": "mb045_complex_plane_example",
+    "difficulty": "easy",
+    "category": "plotting_axes",
+    "prompt": "Display a complex plane with labeled coordinates, then show two yellow dots: one at the position representing \\(2 + i\\) and another at \\(-3 - 2i\\). Each dot is labeled with its corresponding complex number, placed just above and to the right of the dot.",
+    "expected_concepts": [
+      "Scene",
+      "ComplexPlane",
+      "Dot",
+      "MathTex"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "ComplexPlaneExample",
+    "reference_code": "from manim import *\n\nclass ComplexPlaneExample(Scene):\n    def construct(self):\n        plane = ComplexPlane().add_coordinates()\n        self.add(plane)\n        d1 = Dot(plane.n2p(2 + 1j), color=YELLOW)\n        d2 = Dot(plane.n2p(-3 - 2j), color=YELLOW)\n        label1 = MathTex(\"2+i\").next_to(d1, UR, 0.1)\n        label2 = MathTex(\"-3-2i\").next_to(d2, UR, 0.1)\n        self.add(\n            d1,\n            label1,\n            d2,\n            label2,\n        )"
+  },
+  {
+    "id": "mb046_restore_example",
+    "difficulty": "medium",
+    "category": "transform_animation",
+    "prompt": "Display a square at the center of the screen. It fades in, then undergoes a series of transformations: it changes color to purple, becomes semi-transparent, shifts to the left, and scales up. Next, it moves downward and rotates slightly, only displaying a upper half (upper triangle) of the square. After a brief pause, the square smoothly returns to its original appearance and position using a restore animation.",
+    "expected_concepts": [
+      "Scene",
+      "Square",
+      "FadeIn",
+      "Restore"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "RestoreExample",
+    "reference_code": "from manim import *\n\nclass RestoreExample(Scene):\n    def construct(self):\n        s = Square()\n        s.save_state()\n        self.play(FadeIn(s))\n        self.play(s.animate.set_color(PURPLE).set_opacity(0.5).shift(2*LEFT).scale(3))\n        self.play(s.animate.shift(5*DOWN).rotate(PI/4))\n        self.wait()\n        self.play(Restore(s), run_time=2)"
+  },
+  {
+    "id": "mb047_variables_with_value_tracker",
+    "difficulty": "medium",
+    "category": "updater_motion",
+    "prompt": "Display three on-screen variables with animated updates:\n\n1. A decimal variable labeled “var” starts at 0.5, with the label in red and the value in green. It animates to 10.5.\n2. An integer variable labeled “int_var” appears below, also with red and green styling, and animates from 0 to 10.\n3. A third variable labeled with a subscripted math expression “\\( a_i \\)” appears below the others, displaying a static value of 10.\n\nEach variable is introduced with a writing animation and spaced vertically.",
+    "expected_concepts": [
+      "Scene",
+      "Variable",
+      "Text",
+      "Write",
+      "Integer"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "VariablesWithValueTracker",
+    "reference_code": "from manim import *\n\nclass VariablesWithValueTracker(Scene):\n    def construct(self):\n        var = 0.5\n        on_screen_var = Variable(var, Text(\"var\"), num_decimal_places=3)\n\n        # You can also change the colours for the label and value\n        on_screen_var.label.set_color(RED)\n        on_screen_var.value.set_color(GREEN)\n\n        self.play(Write(on_screen_var))\n        # The above line will just display the variable with\n        # its initial value on the screen. If you also wish to\n        # update it, you can do so by accessing the `tracker` attribute\n        self.wait()\n        var_tracker = on_screen_var.tracker\n        var = 10.5\n        self.play(var_tracker.animate.set_value(var))\n        self.wait()\n\n        int_var = 0\n        on_screen_int_var = Variable(\n            int_var, Text(\"int_var\"), var_type=Integer\n        ).next_to(on_screen_var, DOWN)\n        on_screen_int_var.label.set_color(RED)\n        on_screen_int_var.value.set_color(GREEN)\n\n        self.play(Write(on_screen_int_var))\n        self.wait()\n        var_tracker = on_screen_int_var.tracker\n        var = 10.5\n        self.play(var_tracker.animate.set_value(var))\n        self.wait()\n\n        # If you wish to have a somewhat more complicated label for your\n        # variable with subscripts, superscripts, etc. the default class\n        # for the label is MathTex\n        subscript_label_var = 10\n        on_screen_subscript_var = Variable(subscript_label_var, \"{a}_{i}\").next_to(\n            on_screen_int_var, DOWN\n        )\n        self.play(Write(on_screen_subscript_var))\n        self.wait()"
+  },
+  {
+    "id": "mb048_spectral_layout",
+    "difficulty": "medium",
+    "category": "graph_network",
+    "prompt": "Display a graph with six labeled nodes arranged using the spectral layout, which positions nodes based on the eigenvectors of the graph's Laplacian matrix. The nodes are connected in a loop with additional cross-links between non-adjacent nodes, forming a dense and structured network. The layout emphasizes the graph's underlying connectivity patterns through a linear or curved arrangement.",
+    "expected_concepts": [
+      "Scene",
+      "Graph"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "SpectralLayout",
+    "reference_code": "from manim import *\n\nclass SpectralLayout(Scene):\n    def construct(self):\n        graph = Graph(\n            [1, 2, 3, 4, 5, 6],\n            [(1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 1), (5, 1), (1, 3), (3, 5)],\n            layout=\"spectral\",\n            labels=True\n        )\n        self.add(graph)"
+  },
+  {
+    "id": "mb049_get_y_axis_label_example",
+    "difficulty": "easy",
+    "category": "plotting_axes",
+    "prompt": "Display a set of coordinate axes ranging from 0 to 8 on the x-axis and 0 to 5 on the y-axis. A label reading “\\( y \\)-values” is placed to the left of the y-axis, rotated vertically and slightly offset outward to clearly indicate the axis it describes.",
+    "expected_concepts": [
+      "Scene",
+      "Axes",
+      "Tex"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "GetYAxisLabelExample",
+    "reference_code": "from manim import *\n\nclass GetYAxisLabelExample(Scene):\n    def construct(self):\n        ax = Axes(x_range=(0, 8), y_range=(0, 5), x_length=8, y_length=5)\n        y_label = ax.get_y_axis_label(\n            Tex(\"$y$-values\").scale(0.65).rotate(90 * DEGREES),\n            edge=LEFT,\n            direction=LEFT,\n            buff=0.3,\n        )\n        self.add(ax, y_label)"
+  },
+  {
+    "id": "mb050_moving_di_graph",
+    "difficulty": "medium",
+    "category": "graph_network",
+    "prompt": "Display a directed graph with four numbered nodes connected by arrows representing edges. Initially, the graph appears in a default layout. Then, each node animates to a new position in 3D space: node 1 moves to the upper right, node 2 to the upper left and slightly forward, node 3 to the lower right and back, and node 4 to the lower left. The edges adjust dynamically to maintain the connections between the repositioned nodes.",
+    "expected_concepts": [
+      "Scene",
+      "DiGraph"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "MovingDiGraph",
+    "reference_code": "from manim import *\n\nclass MovingDiGraph(Scene):\n    def construct(self):\n        vertices = [1, 2, 3, 4]\n        edges = [(1, 2), (2, 3), (3, 4), (1, 3), (1, 4)]\n\n        g = DiGraph(vertices, edges)\n\n        self.add(g)\n        self.play(\n            g[1].animate.move_to([1, 1, 1]),\n            g[2].animate.move_to([-1, 1, 2]),\n            g[3].animate.move_to([1, -1, -1]),\n            g[4].animate.move_to([-1, -1, 0]),\n        )\n        self.wait()"
+  },
+  {
+    "id": "mb051_move_to_target_example",
+    "difficulty": "easy",
+    "category": "transform_animation",
+    "prompt": "Display a circle at the center of the screen. It then animates by changing its fill color to semi-transparent green, shrinking to half its size, and moving diagonally up and to the right, smoothly transitioning to its new appearance and position.",
+    "expected_concepts": [
+      "Scene",
+      "Circle",
+      "MoveToTarget"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "MoveToTargetExample",
+    "reference_code": "from manim import *\n\nclass MoveToTargetExample(Scene):\n    def construct(self):\n        c = Circle()\n\n        c.generate_target()\n        c.target.set_fill(color=GREEN, opacity=0.5)\n        c.target.shift(2*RIGHT + UP).scale(0.5)\n\n        self.add(c)\n        self.play(MoveToTarget(c))"
+  },
+  {
+    "id": "mb052_show_uncreate",
+    "difficulty": "easy",
+    "category": "geometry",
+    "prompt": "Display a square on the screen, then animate it disappearing as if being undone or erased.",
+    "expected_concepts": [
+      "Scene",
+      "Uncreate",
+      "Square"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "ShowUncreate",
+    "reference_code": "from manim import *\n\nclass ShowUncreate(Scene):\n    def construct(self):\n        self.play(Uncreate(Square()))"
+  },
+  {
+    "id": "mb053_hello_la_te_x",
+    "difficulty": "easy",
+    "category": "text_tex",
+    "prompt": "Display the LaTeX logo rendered using the LaTeX typesetting system in large font at the center of the screen.",
+    "expected_concepts": [
+      "Scene",
+      "Tex"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "HelloLaTeX",
+    "reference_code": "from manim import *\n\nclass HelloLaTeX(Scene):\n    def construct(self):\n        tex = Tex(r\"\\LaTeX\", font_size=144)\n        self.add(tex)"
+  },
+  {
+    "id": "mb054_inserting_text_example",
+    "difficulty": "easy",
+    "category": "text_tex",
+    "prompt": "Display the word “Inserting” in purple text on the left side of the screen, with a grey cursor positioned at the start. Animate the text being typed out character by character with the cursor moving along, then make the cursor blink twice.",
+    "expected_concepts": [
+      "Scene",
+      "Text",
+      "Rectangle",
+      "TypeWithCursor",
+      "Blink"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "InsertingTextExample",
+    "reference_code": "from manim import *\n\nclass InsertingTextExample(Scene):\n    def construct(self):\n        text = Text(\"Inserting\", color=PURPLE).scale(1.5).to_edge(LEFT)\n        cursor = Rectangle(\n            color = GREY_A,\n            fill_color = GREY_A,\n            fill_opacity = 1.0,\n            height = 1.1,\n            width = 0.5,\n        ).move_to(text[0]) # Position the cursor\n\n        self.play(TypeWithCursor(text, cursor))\n        self.play(Blink(cursor, blinks=2))"
+  },
+  {
+    "id": "mb055_moving_square_with_updaters",
+    "difficulty": "easy",
+    "category": "updater_motion",
+    "prompt": "Display a square starting at the top edge of the screen with a decimal number next to it. As the square moves down and then back up over five seconds, the decimal dynamically updates to show the square’s vertical position, formatted with three decimal places and labeled in “M-Units.” The number smoothly follows the square’s movement throughout the animation.",
+    "expected_concepts": [
+      "Scene",
+      "DecimalNumber",
+      "Square",
+      "there_and_back"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "MovingSquareWithUpdaters",
+    "reference_code": "from manim import *\n\nclass MovingSquareWithUpdaters(Scene):\n    def construct(self):\n        decimal = DecimalNumber(\n            0,\n            show_ellipsis=True,\n            num_decimal_places=3,\n            include_sign=True,\n            unit=r\"\\text{M-Units}\",\n            unit_buff_per_font_unit=0.003\n        )\n        square = Square().to_edge(UP)\n\n        decimal.add_updater(lambda d: d.next_to(square, RIGHT))\n        decimal.add_updater(lambda d: d.set_value(square.get_center()[1]))\n        self.add(square, decimal)\n        self.play(\n            square.animate.to_edge(DOWN),\n            rate_func=there_and_back,\n            run_time=5,\n        )\n        self.wait()"
+  },
+  {
+    "id": "mb056_toy_example",
+    "difficulty": "easy",
+    "category": "updater_motion",
+    "prompt": "Display a semi-transparent orange square. Over three seconds, transform it into a semi-transparent blue circle. Then, create a small dot that stays just below the circle as it moves. Animate the circle shifting to the right, with the dot following it. Finally, fade out both the circle and the dot.",
+    "expected_concepts": [
+      "Scene",
+      "Square",
+      "Circle",
+      "ReplacementTransform",
+      "Dot",
+      "Create",
+      "FadeOut"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "ToyExample",
+    "reference_code": "from manim import *\n\nclass ToyExample(Scene):\n    def construct(self):\n        orange_square = Square(color=ORANGE, fill_opacity=0.5)\n        blue_circle = Circle(color=BLUE, fill_opacity=0.5)\n        self.add(orange_square)\n        self.play(ReplacementTransform(orange_square, blue_circle, run_time=3))\n        small_dot = Dot()\n        small_dot.add_updater(lambda mob: mob.next_to(blue_circle, DOWN))\n        self.play(Create(small_dot))\n        self.play(blue_circle.animate.shift(RIGHT))\n        self.wait()\n        self.play(FadeOut(blue_circle, small_dot))"
+  },
+  {
+    "id": "mb057_slants_example",
+    "difficulty": "easy",
+    "category": "text_tex",
+    "prompt": "Display the word “Italic” centered on the screen, styled with an italic slant.",
+    "expected_concepts": [
+      "Scene",
+      "Text"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "SlantsExample",
+    "reference_code": "from manim import *\n\nclass SlantsExample(Scene):\n    def construct(self):\n        a = Text(\"Italic\", slant=ITALIC)\n        self.add(a)"
+  },
+  {
+    "id": "mb058_hello_world",
+    "difficulty": "easy",
+    "category": "text_tex",
+    "prompt": "Display the text “Hello world” in large font (size 144) centered on the screen.",
+    "expected_concepts": [
+      "Scene",
+      "Text"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "HelloWorld",
+    "reference_code": "from manim import *\n\nclass HelloWorld(Scene):\n    def construct(self):\n        text = Text(\"Hello world\", font_size=144)\n        self.add(text)"
+  },
+  {
+    "id": "mb059_square_example",
+    "difficulty": "easy",
+    "category": "geometry",
+    "prompt": "Display three squares stacked vertically:\n\n1. A large square at the bottom.\n2. A medium-sized square placed directly above the large one.\n3. A small square positioned above the medium one.\n\nEach square is centered horizontally and aligned vertically with even spacing.",
+    "expected_concepts": [
+      "Scene",
+      "Square"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "SquareExample",
+    "reference_code": "from manim import *\n\nclass SquareExample(Scene):\n    def construct(self):\n        square_1 = Square(side_length=2.0).shift(DOWN)\n        square_2 = Square(side_length=1.0).next_to(square_1, direction=UP)\n        square_3 = Square(side_length=0.5).next_to(square_2, direction=UP)\n        self.add(square_1, square_2, square_3)"
+  },
+  {
+    "id": "mb060_mobject_scale_example",
+    "difficulty": "easy",
+    "category": "text_tex",
+    "prompt": "Display four instances of the letter \"F\" arranged horizontally with large spacing between them. The first \"F\" is at normal size, the second is twice as large, the third is half the size, and the fourth is flipped due to being scaled by a negative factor.",
+    "expected_concepts": [
+      "Scene",
+      "Text",
+      "VGroup"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "MobjectScaleExample",
+    "reference_code": "from manim import *\n\nclass MobjectScaleExample(Scene):\n    def construct(self):\n        f1 = Text(\"F\")\n        f2 = Text(\"F\").scale(2)\n        f3 = Text(\"F\").scale(0.5)\n        f4 = Text(\"F\").scale(-1)\n\n        vgroup = VGroup(f1, f2, f3, f4).arrange(6 * RIGHT)\n        self.add(vgroup)"
+  },
+  {
+    "id": "mb061_text_alignment",
+    "difficulty": "medium",
+    "category": "text_tex",
+    "prompt": "Display a white title reading \"K-means clustering and Logistic Regression\" scaled down and positioned at the top of the screen. Below it, in the bottom-right quadrant, show a vertically arranged list of four white text items: \n\n- \"1. Measuring\"\n- \"2. Clustering\"\n- \"3. Regression\"\n- \"4. Prediction\"\n\nAll above are semi-transparent except for \"2. Clustering\", which is fully opaque, stressing it out over others.",
+    "expected_concepts": [
+      "Scene",
+      "Text",
+      "VGroup"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "TextAlignment",
+    "reference_code": "from manim import *\n\nclass TextAlignment(Scene):\n    def construct(self):\n        title = Text(\"K-means clustering and Logistic Regression\", color=WHITE)\n        title.scale(0.75)\n        self.add(title.to_edge(UP))\n\n        t1 = Text(\"1. Measuring\").set_color(WHITE)\n\n        t2 = Text(\"2. Clustering\").set_color(WHITE)\n\n        t3 = Text(\"3. Regression\").set_color(WHITE)\n\n        t4 = Text(\"4. Prediction\").set_color(WHITE)\n\n        x = VGroup(t1, t2, t3, t4).arrange(direction=DOWN, aligned_edge=LEFT).scale(0.7).next_to(ORIGIN,DR)\n        x.set_opacity(0.5)\n        x.submobjects[1].set_opacity(1)\n        self.add(x)"
+  },
+  {
+    "id": "mb062_changing_zoom_scale",
+    "difficulty": "medium",
+    "category": "camera_zoom",
+    "prompt": "Display a green dot at the center of the screen. After a short pause, zooming functionality is activated (though not animated), preparing a magnified view. Then, the dot smoothly shifts to the left while the zoomed-in view follows the motion, highlighting the movement in detail.",
+    "expected_concepts": [
+      "ZoomedScene",
+      "Dot",
+      "Circle",
+      "frame"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "ChangingZoomScale",
+    "reference_code": "from manim import *\n\nclass ChangingZoomScale(ZoomedScene):\n    def __init__(self, **kwargs):\n        ZoomedScene.__init__(\n            self,\n            zoom_factor=0.3,\n            zoomed_display_height=1,\n            zoomed_display_width=3,\n            image_frame_stroke_width=20,\n            zoomed_camera_config={\n                \"default_frame_stroke_width\": 3,\n            },\n            **kwargs\n        )\n\n    def construct(self):\n        dot = Dot().set_color(GREEN)\n        sq = Circle(fill_opacity=1, radius=0.2).next_to(dot, RIGHT)\n        self.add(dot, sq)\n        self.wait(1)\n        self.activate_zooming(animate=False)\n        self.wait(1)\n        self.play(dot.animate.shift(LEFT * 0.3))\n\n        self.play(self.zoomed_camera.frame.animate.scale(4))\n        self.play(self.zoomed_camera.frame.animate.shift(0.5 * DOWN))"
+  },
+  {
+    "id": "mb063_get_bar_labels_example",
+    "difficulty": "medium",
+    "category": "plotting_axes",
+    "prompt": "Display a vertical bar chart with ten bars representing values from 10 down to 1. Each bar is labeled with its corresponding value using white mathematical text in a large font. The chart and labels appear on screen simultaneously without animation.",
+    "expected_concepts": [
+      "Scene",
+      "BarChart",
+      "MathTex"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "GetBarLabelsExample",
+    "reference_code": "from manim import *\n\nclass GetBarLabelsExample(Scene):\n    def construct(self):\n        chart = BarChart(values=[10, 9, 8, 7, 6, 5, 4, 3, 2, 1], y_range=[0, 10, 1])\n\n        c_bar_lbls = chart.get_bar_labels(\n            color=WHITE, label_constructor=MathTex, font_size=36\n        )\n\n        self.add(chart, c_bar_lbls)"
+  },
+  {
+    "id": "mb064_points_as_corners_example",
+    "difficulty": "easy",
+    "category": "animation",
+    "prompt": "Display a red outline formed by connecting a sequence of corner points. The shape starts by tracing a square clockwise from the top right, then draws two diagonal lines forming an \"X\" across the bottom half. The entire shape is scaled up to appear larger on the screen.",
+    "expected_concepts": [
+      "Scene",
+      "VMobject"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "PointsAsCornersExample",
+    "reference_code": "from manim import *\n\nclass PointsAsCornersExample(Scene):\n    def construct(self):\n        corners = (\n            # create square\n            UR, UL,\n            DL, DR,\n            UR,\n            # create crosses\n            DL, UL,\n            DR\n        )\n        vmob = VMobject(stroke_color=RED)\n        vmob.set_points_as_corners(corners).scale(2)\n        self.add(vmob)"
+  },
+  {
+    "id": "mb065_t_label_example",
+    "difficulty": "easy",
+    "category": "plotting_axes",
+    "prompt": "Display a set of axes with a blue line representing the function \\( y = x \\). At the point where \\( x = 4 \\), a vertical dashed line and a horizontal dashed line intersect the graph, forming a \"T\" shape. A label reading \"x-value\" is placed near this intersection to indicate the corresponding point on the graph.",
+    "expected_concepts": [
+      "Scene",
+      "Axes",
+      "Tex"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "TLabelExample",
+    "reference_code": "from manim import *\n\nclass TLabelExample(Scene):\n    def construct(self):\n        # defines the axes and linear function\n        axes = Axes(x_range=[-1, 10], y_range=[-1, 10], x_length=9, y_length=6)\n        func = axes.plot(lambda x: x, color=BLUE)\n        # creates the T_label\n        t_label = axes.get_T_label(x_val=4, graph=func, label=Tex(\"x-value\"))\n        self.add(axes, func, t_label)"
+  },
+  {
+    "id": "mb066_moving_zoomed_scene_around",
+    "difficulty": "medium",
+    "category": "camera_zoom",
+    "prompt": "Display a white dot shifted to the upper left. Firstly, display a purple rectangle around the dot and word \"Frame\" around that dot. The display a small red-framed inset springing up below, showing a close-up of whatever the purpose box encloses. Show \"Zoomed camera\" under this red-framed inset. The inset operates as a maginifier to the earlier purple rectangle. The inset briefly doubles in size for emphasis before the purple box drifts downward, shifting the zoom focus. Finally, fold the inset back into the purple rectangle gently erasing both frames, leaving only the original dot.",
+    "expected_concepts": [
+      "ZoomedScene",
+      "Dot",
+      "ImageMobject",
+      "np",
+      "Text",
+      "frame",
+      "BackgroundRectangle",
+      "UpdateFromFunc"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "MovingZoomedSceneAround",
+    "reference_code": "from manim import *\n\nclass MovingZoomedSceneAround(ZoomedScene):\n# contributed by TheoremofBeethoven, www.youtube.com/c/TheoremofBeethoven\n    def __init__(self, **kwargs):\n        ZoomedScene.__init__(\n            self,\n            zoom_factor=0.3,\n            zoomed_display_height=1,\n            zoomed_display_width=6,\n            image_frame_stroke_width=20,\n            zoomed_camera_config={\n                \"default_frame_stroke_width\": 3,\n                },\n            **kwargs\n        )\n\n    def construct(self):\n        dot = Dot().shift(UL * 2)\n        image = ImageMobject(np.uint8([[0, 100, 30, 200],\n                                       [255, 0, 5, 33]]))\n        image.height = 7\n        frame_text = Text(\"Frame\", color=PURPLE, font_size=67)\n        zoomed_camera_text = Text(\"Zoomed camera\", color=RED, font_size=67)\n\n        self.add(image, dot)\n        zoomed_camera = self.zoomed_camera\n        zoomed_display = self.zoomed_display\n        frame = zoomed_camera.frame\n        zoomed_display_frame = zoomed_display.display_frame\n\n        frame.move_to(dot)\n        frame.set_color(PURPLE)\n        zoomed_display_frame.set_color(RED)\n        zoomed_display.shift(DOWN)\n\n        zd_rect = BackgroundRectangle(zoomed_display, fill_opacity=0, buff=MED_SMALL_BUFF)\n        self.add_foreground_mobject(zd_rect)\n\n        unfold_camera = UpdateFromFunc(zd_rect, lambda rect: rect.replace(zoomed_display))\n\n        frame_text.next_to(frame, DOWN)\n\n        self.play(Create(frame), FadeIn(frame_text, shift=UP))\n        self.activate_zooming()\n\n        self.play(self.get_zoomed_display_pop_out_animation(), unfold_camera)\n        zoomed_camera_text.next_to(zoomed_display_frame, DOWN)\n        self.play(FadeIn(zoomed_camera_text, shift=UP))\n        # Scale in        x   y  z\n        scale_factor = [0.5, 1.5, 0]\n        self.play(\n            frame.animate.scale(scale_factor),\n            zoomed_display.animate.scale(scale_factor),\n            FadeOut(zoomed_camera_text),\n            FadeOut(frame_text)\n        )\n        self.wait()\n        self.play(ScaleInPlace(zoomed_display, 2))\n        self.wait()\n        self.play(frame.animate.shift(2.5 * DOWN))\n        self.wait()\n        self.play(self.get_zoomed_display_pop_out_animation(), unfold_camera, rate_func=lambda t: smooth(1 - t))\n        self.play(Uncreate(zoomed_display_frame), FadeOut(frame))\n        self.wait()"
+  },
+  {
+    "id": "mb067_invert_sumobjects_example",
+    "difficulty": "easy",
+    "category": "text_tex",
+    "prompt": "Display a row of evenly spaced dots extending horizontally across the screen. Below it, a second row appears, which is an inverted version of the first—meaning the order of the dots is reversed. Both rows are written onto the screen simultaneously.",
+    "expected_concepts": [
+      "Scene",
+      "VGroup",
+      "Dot",
+      "Write"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "InvertSumobjectsExample",
+    "reference_code": "from manim import *\n\nclass InvertSumobjectsExample(Scene):\n    def construct(self):\n        s = VGroup(*[Dot().shift(i*0.1*RIGHT) for i in range(-20,20)])\n        s2 = s.copy()\n        s2.invert()\n        s2.shift(DOWN)\n        self.play(Write(s), Write(s2))"
+  },
+  {
+    "id": "mb068_coord_sys_example",
+    "difficulty": "hard",
+    "category": "plotting_axes",
+    "prompt": "Display a coordinate grid ranging from 0 to 1 on both axes, with tick marks every 0.05 units and labeled every 0.1 units. The x- and y-axes are labeled \"x\" and \"y\" respectively. A series of white graphs are plotted: one set for \\( y = x^n \\) and another for \\( y = x^{1/n} \\), where \\( n \\) ranges from 1 to 20 in steps of 0.5. At the point (1, 1), a yellow dot is placed, with blue horizontal and vertical lines intersecting at that point, and a label \"(1,1)\" appears nearby. A title above the scene describes the plotted functions.",
+    "expected_concepts": [
+      "Scene",
+      "Axes",
+      "np",
+      "VGroup",
+      "Dot",
+      "Tex",
+      "Title"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Advanced",
+    "scene_name": "CoordSysExample",
+    "reference_code": "from manim import *\n\nclass CoordSysExample(Scene):\n    def construct(self):\n        # the location of the ticks depends on the x_range and y_range.\n        grid = Axes(\n            x_range=[0, 1, 0.05],  # step size determines num_decimal_places.\n            y_range=[0, 1, 0.05],\n            x_length=9,\n            y_length=5.5,\n            axis_config={\n                \"numbers_to_include\": np.arange(0, 1 + 0.1, 0.1),\n                \"font_size\": 24,\n            },\n            tips=False,\n        )\n\n        # Labels for the x-axis and y-axis.\n        y_label = grid.get_y_axis_label(\"y\", edge=LEFT, direction=LEFT, buff=0.4)\n        x_label = grid.get_x_axis_label(\"x\")\n        grid_labels = VGroup(x_label, y_label)\n\n        graphs = VGroup()\n        for n in np.arange(1, 20 + 0.5, 0.5):\n            graphs += grid.plot(lambda x: x ** n, color=WHITE)\n            graphs += grid.plot(\n                lambda x: x ** (1 / n), color=WHITE, use_smoothing=False\n            )\n\n        # Extra lines and labels for point (1,1)\n        graphs += grid.get_horizontal_line(grid @ (1, 1, 0), color=BLUE)\n        graphs += grid.get_vertical_line(grid @ (1, 1, 0), color=BLUE)\n        graphs += Dot(point=grid @ (1, 1, 0), color=YELLOW)\n        graphs += Tex(\"(1,1)\").scale(0.75).next_to(grid @ (1, 1, 0))\n        title = Title(\n            # spaces between braces to prevent SyntaxError\n            r\"Graphs of $y=x^{ {1}\\over{n} }$ and $y=x^n (n=1,2,3,...,20)$\",\n            include_underline=False,\n            font_size=40,\n        )\n\n        self.add(title, graphs, grid, grid_labels)"
+  },
+  {
+    "id": "mb069_dot_example",
+    "difficulty": "easy",
+    "category": "geometry",
+    "prompt": "Display three dots arranged horizontally across the screen: a small dot on the left, a default-sized dot in the center, and another default-sized dot on the right.",
+    "expected_concepts": [
+      "Scene",
+      "Dot"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "DotExample",
+    "reference_code": "from manim import *\n\nclass DotExample(Scene):\n    def construct(self):\n        dot1 = Dot(point=LEFT, radius=0.08)\n        dot2 = Dot(point=ORIGIN)\n        dot3 = Dot(point=RIGHT)\n        self.add(dot1,dot2,dot3)"
+  },
+  {
+    "id": "mb070_get_x_axis_label_example",
+    "difficulty": "easy",
+    "category": "plotting_axes",
+    "prompt": "Display a set of coordinate axes ranging from 0 to 8 on the x-axis and 0 to 5 on the y-axis. A label reading “\\( x \\)-values” is placed below the x-axis, centered and slightly offset downward to clearly indicate the axis it describes.",
+    "expected_concepts": [
+      "Scene",
+      "Axes",
+      "Tex"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "GetXAxisLabelExample",
+    "reference_code": "from manim import *\n\nclass GetXAxisLabelExample(Scene):\n    def construct(self):\n        ax = Axes(x_range=(0, 8), y_range=(0, 5), x_length=8, y_length=5)\n        x_label = ax.get_x_axis_label(\n            Tex(\"$x$-values\").scale(0.65), edge=DOWN, direction=DOWN, buff=0.5\n        )\n        self.add(ax, x_label)"
+  },
+  {
+    "id": "mb071_arc_polygon_example",
+    "difficulty": "medium",
+    "category": "geometry",
+    "prompt": "Display a filled purple Reuleaux triangle with thick blue edges, formed by three curved arcs connecting three points in an equilateral triangle layout. The arcs have no visible stroke, and the shape fades into view at the center of the screen.",
+    "expected_concepts": [
+      "Scene",
+      "np",
+      "ArcBetweenPoints",
+      "ArcPolygonFromArcs",
+      "FadeIn"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "ArcPolygonExample",
+    "reference_code": "from manim import *\n\nclass ArcPolygonExample(Scene):\n    def construct(self):\n        arc_conf = {\"stroke_width\": 0}\n        poly_conf = {\"stroke_width\": 10, \"stroke_color\": BLUE,\n              \"fill_opacity\": 1, \"color\": PURPLE}\n        a = [-1, 0, 0]\n        b = [1, 0, 0]\n        c = [0, np.sqrt(3), 0]\n        arc0 = ArcBetweenPoints(a, b, radius=2, **arc_conf)\n        arc1 = ArcBetweenPoints(b, c, radius=2, **arc_conf)\n        arc2 = ArcBetweenPoints(c, a, radius=2, **arc_conf)\n        reuleaux_tri = ArcPolygonFromArcs(arc0, arc1, arc2, **poly_conf)\n        self.play(FadeIn(reuleaux_tri))\n        self.wait(2)"
+  },
+  {
+    "id": "mb072_custom_layout_example",
+    "difficulty": "medium",
+    "category": "graph_network",
+    "prompt": "Display a graph with seven labeled nodes arranged using a custom grid-like layout. The nodes are positioned in a staggered 4-column format, centered both horizontally and vertically. Edges connect the nodes to form a branching structure with additional horizontal connections, creating a visually structured and symmetric network.",
+    "expected_concepts": [
+      "Scene",
+      "Graph",
+      "np"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "CustomLayoutExample",
+    "reference_code": "from typing import Any\nfrom manim import *\n\nclass CustomLayoutExample(Scene):\n    def construct(self):\n        import numpy as np\n        import networkx as nx\n\n        # create custom layout\n        def custom_layout(\n            graph: nx.Graph,\n            scale: float | tuple[float, float, float] = 2,\n            n: int | None = None,\n            *args: Any,\n            **kwargs: Any,\n        ):\n            nodes = sorted(list(graph))\n            height = len(nodes) // n\n            return {\n                node: (scale * np.array([\n                    (i % n) - (n-1)/2,\n                    -(i // n) + height/2,\n                    0\n                ])) for i, node in enumerate(graph)\n            }\n\n        # draw graph\n        n = 4\n        graph = Graph(\n            [i for i in range(4 * 2 - 1)],\n            [(0, 1), (0, 4), (1, 2), (1, 5), (2, 3), (2, 6), (4, 5), (5, 6)],\n            labels=True,\n            layout=custom_layout,\n            layout_config={'n': n}\n        )\n        self.add(graph)"
+  },
+  {
+    "id": "mb073_counterclockwise_transform_vs_transform",
+    "difficulty": "hard",
+    "category": "updater_motion",
+    "prompt": "Display two vertically arranged groups side by side: on the left, a red label \"CounterclockwiseTransform\" with the numbers 3.141 and 1.618 stacked above it; on the right, a blue label \"Transform\" with the numbers 1.618 and 3.141 stacked above it. First, the top number in the left group transforms into the bottom number using a counterclockwise spinning motion. Then, the top number in the right group transforms into the bottom number with a direct, straight morphing animation.",
+    "expected_concepts": [
+      "Scene",
+      "VGroup",
+      "DecimalNumber",
+      "Text",
+      "CounterclockwiseTransform",
+      "Transform"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Advanced",
+    "scene_name": "CounterclockwiseTransform_vs_Transform",
+    "reference_code": "from manim import *\n\nclass CounterclockwiseTransform_vs_Transform(Scene):\n    def construct(self):\n        # set up the numbers\n        c_transform = VGroup(DecimalNumber(number=3.141, num_decimal_places=3), DecimalNumber(number=1.618, num_decimal_places=3))\n        text_1 = Text(\"CounterclockwiseTransform\", color=RED)\n        c_transform.add(text_1)\n\n        transform = VGroup(DecimalNumber(number=1.618, num_decimal_places=3), DecimalNumber(number=3.141, num_decimal_places=3))\n        text_2 = Text(\"Transform\", color=BLUE)\n        transform.add(text_2)\n\n        ints = VGroup(c_transform, transform)\n        texts = VGroup(text_1, text_2).scale(0.75)\n        c_transform.arrange(direction=UP, buff=1)\n        transform.arrange(direction=UP, buff=1)\n\n        ints.arrange(buff=2)\n        self.add(ints, texts)\n\n        # The mobs move in clockwise direction for ClockwiseTransform()\n        self.play(CounterclockwiseTransform(c_transform[0], c_transform[1]))\n\n        # The mobs move straight up for Transform()\n        self.play(Transform(transform[0], transform[1]))"
+  },
+  {
+    "id": "mb074_antiderivative_example",
+    "difficulty": "medium",
+    "category": "plotting_axes",
+    "prompt": "Display a set of coordinate axes with two curves:\n\n- A red curve representing the function \\( f(x) = \\frac{x^2 - 2}{3} \\).\n- A blue curve representing the antiderivative of that function, automatically computed and plotted based on the red curve.\n\nThis scene visually demonstrates the relationship between a function and its antiderivative.",
+    "expected_concepts": [
+      "Scene",
+      "Axes"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "AntiderivativeExample",
+    "reference_code": "from manim import *\n\nclass AntiderivativeExample(Scene):\n    def construct(self):\n        ax = Axes()\n        graph1 = ax.plot(\n            lambda x: (x ** 2 - 2) / 3,\n            color=RED,\n        )\n        graph2 = ax.plot_antiderivative_graph(graph1, color=BLUE)\n        self.add(ax, graph1, graph2)"
+  },
+  {
+    "id": "mb075_get_area_example",
+    "difficulty": "medium",
+    "category": "plotting_axes",
+    "prompt": "Display a set of coordinate axes with labeled ticks, then plot the curve \\( y = 2\\sin(x) \\) in dark blue. Highlight the area under the curve between \\( x = \\frac{\\pi}{2} \\) and \\( x = \\frac{3\\pi}{2} \\) using a solid green fill to visually represent the integral over that interval.",
+    "expected_concepts": [
+      "Scene",
+      "Axes",
+      "np"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "GetAreaExample",
+    "reference_code": "from manim import *\n\nclass GetAreaExample(Scene):\n    def construct(self):\n        ax = Axes().add_coordinates()\n        curve = ax.plot(lambda x: 2 * np.sin(x), color=DARK_BLUE)\n        area = ax.get_area(\n            curve,\n            x_range=(PI / 2, 3 * PI / 2),\n            color=(GREEN_B, GREEN_D),\n            opacity=1,\n        )\n\n        self.add(ax, curve, area)"
+  },
+  {
+    "id": "mb076_rotation_updater",
+    "difficulty": "medium",
+    "category": "updater_motion",
+    "prompt": "Display a white line from the origin to the left. Show a yellow line from the origin to the left that rotates around the origin. After 2 seconds, reverse the rotation direction of the yellow line for another 2 seconds.",
+    "expected_concepts": [
+      "Scene",
+      "Line"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "RotationUpdater",
+    "reference_code": "from manim import *\n\nclass RotationUpdater(Scene):\n    def construct(self):\n        def updater_forth(mobj, dt):\n            mobj.rotate_about_origin(dt)\n        def updater_back(mobj, dt):\n            mobj.rotate_about_origin(-dt)\n        line_reference = Line(ORIGIN, LEFT).set_color(WHITE)\n        line_moving = Line(ORIGIN, LEFT).set_color(YELLOW)\n        line_moving.add_updater(updater_forth)\n        self.add(line_reference, line_moving)\n        self.wait(2)\n        line_moving.remove_updater(updater_forth)\n        line_moving.add_updater(updater_back)\n        self.wait(2)\n        line_moving.remove_updater(updater_back)\n        self.wait(0.5)"
+  },
+  {
+    "id": "mb077_match_points_scene",
+    "difficulty": "easy",
+    "category": "geometry",
+    "prompt": "Display a red circle with partial transparency at the center of the screen. After a brief pause, the circle smoothly morphs into the shape of a blue square with lower opacity, matching the square’s points as closely as possible during the transformation.",
+    "expected_concepts": [
+      "Scene",
+      "Circle",
+      "Square"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "MatchPointsScene",
+    "reference_code": "from manim import *\n\nclass MatchPointsScene(Scene):\n    def construct(self):\n        circ = Circle(fill_color=RED, fill_opacity=0.8)\n        square = Square(fill_color=BLUE, fill_opacity=0.2)\n        self.add(circ)\n        self.wait(0.5)\n        self.play(circ.animate.match_points(square))\n        self.wait(0.5)"
+  },
+  {
+    "id": "mb078_graph_auto_position",
+    "difficulty": "easy",
+    "category": "graph_network",
+    "prompt": "Display eight versions of the same graph, each with eight nodes and a set of edges, arranged in three rows. Each graph uses a different automatic layout algorithm: spring, circular, kamada_kawai, planar, random, shell, spectral, and spiral. The graphs are scaled down and positioned side by side in rows to visually compare how each layout arranges the same graph structure.",
+    "expected_concepts": [
+      "Scene",
+      "Graph",
+      "VGroup"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "GraphAutoPosition",
+    "reference_code": "from manim import *\n\nclass GraphAutoPosition(Scene):\n    def construct(self):\n        vertices = [1, 2, 3, 4, 5, 6, 7, 8]\n        edges = [(1, 7), (1, 8), (2, 3), (2, 4), (2, 5),\n                 (2, 8), (3, 4), (6, 1), (6, 2),\n                 (6, 3), (7, 2), (7, 4)]\n        autolayouts = [\"spring\", \"circular\", \"kamada_kawai\",\n                       \"planar\", \"random\", \"shell\",\n                       \"spectral\", \"spiral\"]\n        graphs = [Graph(vertices, edges, layout=lt).scale(0.5)\n                  for lt in autolayouts]\n        r1 = VGroup(*graphs[:3]).arrange()\n        r2 = VGroup(*graphs[3:6]).arrange()\n        r3 = VGroup(*graphs[6:]).arrange()\n        self.add(VGroup(r1, r2, r3).arrange(direction=DOWN))"
+  },
+  {
+    "id": "mb079_surrounding_rect_example",
+    "difficulty": "medium",
+    "category": "text_tex",
+    "prompt": "Display a scene with two main sections arranged vertically:\n\n1. At the top, a title reading “A Quote from Newton” is shown. Below it, a blue-colored quote is displayed:  \n   *“If I have seen further than others, it is by standing upon the shoulders of giants.”*  \n   This quote is enclosed in a yellow rectangular border with extra padding.\n\n2. Below the quote, a large “Hello World” message is shown in LaTeX style, surrounded by a rounded rectangle.\n\nBoth sections are centered and neatly spaced for clarity.",
+    "expected_concepts": [
+      "Scene",
+      "Title",
+      "Text",
+      "SurroundingRectangle",
+      "Tex",
+      "VGroup"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "SurroundingRectExample",
+    "reference_code": "from manim import *\n\nclass SurroundingRectExample(Scene):\n    def construct(self):\n        title = Title(\"A Quote from Newton\")\n        quote = Text(\n            \"If I have seen further than others, \\n\"\n            \"it is by standing upon the shoulders of giants.\",\n            color=BLUE,\n        ).scale(0.75)\n        box = SurroundingRectangle(quote, color=YELLOW, buff=MED_LARGE_BUFF)\n\n        t2 = Tex(r\"Hello World\").scale(1.5)\n        box2 = SurroundingRectangle(t2, corner_radius=0.2)\n        mobjects = VGroup(VGroup(box, quote), VGroup(t2, box2)).arrange(DOWN)\n        self.add(title, mobjects)"
+  },
+  {
+    "id": "mb080_basic_markup_example",
+    "difficulty": "medium",
+    "category": "text_tex",
+    "prompt": "Display five lines of styled text arranged vertically:\n\n1. The first line shows \"foo\" in bold, \"bar\" in italics, and \"foobar\" in bold italics.\n2. The second line shows \"foo\" with a strikethrough, \"bar\" underlined, \"big\" in larger font, and \"small\" in smaller font.\n3. The third line displays chemical formulas: \"H₂O\" with the \"2\" as a subscript, and \"H₃O⁺\" with the \"3\" as a subscript and \"+\" as a superscript.\n4. The fourth line reads \"type help for help\" with \"help\" in monospaced font.\n5. The fifth line shows \"foo\" with a double underline and \"bar\" with a red squiggly underline indicating an error.\n\nAll lines are centered and stacked vertically on the screen.",
+    "expected_concepts": [
+      "Scene",
+      "MarkupText",
+      "VGroup"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "BasicMarkupExample",
+    "reference_code": "from manim import *\n\nclass BasicMarkupExample(Scene):\n    def construct(self):\n        text1 = MarkupText(\"<b>foo</b> <i>bar</i> <b><i>foobar</i></b>\")\n        text2 = MarkupText(\"<s>foo</s> <u>bar</u> <big>big</big> <small>small</small>\")\n        text3 = MarkupText(\"H<sub>2</sub>O and H<sub>3</sub>O<sup>+</sup>\")\n        text4 = MarkupText(\"type <tt>help</tt> for help\")\n        text5 = MarkupText(\n            '<span underline=\"double\">foo</span> <span underline=\"error\">bar</span>'\n        )\n        group = VGroup(text1, text2, text3, text4, text5).arrange(DOWN)\n        self.add(group)"
+  },
+  {
+    "id": "mb081_code_from_string",
+    "difficulty": "medium",
+    "category": "text_tex",
+    "prompt": "Display a styled code window containing Python code that defines a simple Manim scene. The code shows a square fading in, scaling up by a factor of two, and then pausing. The code is rendered with syntax highlighting and a maroon-colored window frame. It is a screenshot of a code editor with macOS-style window containing Manim code.",
+    "expected_concepts": [
+      "Scene",
+      "Code"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "CodeFromString",
+    "reference_code": "from manim import *\n\nclass CodeFromString(Scene):\n    def construct(self):\n        code = '''from manim import Scene, Square\n\nclass FadeInSquare(Scene):\n    def construct(self):\n        s = Square()\n        self.play(FadeIn(s))\n        self.play(s.animate.scale(2))\n        self.wait()'''\n\n        rendered_code = Code(\n            code_string=code,\n            language=\"python\",\n            background=\"window\",\n            background_config={\"stroke_color\": \"maroon\"},\n        )\n        self.add(rendered_code)"
+  },
+  {
+    "id": "mb082_homotopy_example",
+    "difficulty": "medium",
+    "category": "geometry",
+    "prompt": "Display a square at the center of the screen, then animate it with a smooth transformation: first, the top and bottom edges ripple slightly in a sine wave pattern, and then the entire square continues to undulate with a traveling wave effect across its shape, creating a dynamic, wavy distortion over time, almost like how a flag would wave at wind.",
+    "expected_concepts": [
+      "Scene",
+      "Square",
+      "np",
+      "Homotopy",
+      "linear"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "HomotopyExample",
+    "reference_code": "from manim import *\n\nclass HomotopyExample(Scene):\n    def construct(self):\n        square = Square()\n\n        def homotopy(x, y, z, t):\n            if t <= 0.25:\n                progress = t / 0.25\n                return (x, y + progress * 0.2 * np.sin(x), z)\n            else:\n                wave_progress = (t - 0.25) / 0.75\n                return (x, y + 0.2 * np.sin(x + 10 * wave_progress), z)\n\n        self.play(Homotopy(homotopy, square, rate_func= linear, run_time=2))"
+  },
+  {
+    "id": "mb083_get_lines_to_point_example",
+    "difficulty": "medium",
+    "category": "plotting_axes",
+    "prompt": "Display a set of coordinate axes, then show a small circle positioned at \\((-4, -1.5)\\). Two sets of dashed lines extend from the axes to specific points on the circle: one set in green connects to the circle’s rightmost point, and another set in blue connects to its bottom-left corner, visually indicating their coordinates relative to the axes.",
+    "expected_concepts": [
+      "Scene",
+      "Axes",
+      "Circle"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "GetLinesToPointExample",
+    "reference_code": "from manim import *\n\nclass GetLinesToPointExample(Scene):\n    def construct(self):\n        ax = Axes()\n        circ = Circle(radius=0.5).move_to([-4, -1.5, 0])\n\n        lines_1 = ax.get_lines_to_point(circ.get_right(), color=GREEN_B)\n        lines_2 = ax.get_lines_to_point(circ.get_corner(DL), color=BLUE_B)\n        self.add(ax, lines_1, lines_2, circ)"
+  },
+  {
+    "id": "mb084_creating_mobjects",
+    "difficulty": "easy",
+    "category": "geometry",
+    "prompt": "Display a circle centered on the screen, wait for one second, then remove the circle from the screen and wait for another second.",
+    "expected_concepts": [
+      "Scene",
+      "Circle"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "CreatingMobjects",
+    "reference_code": "from manim import *\n\nclass CreatingMobjects(Scene):\n    def construct(self):\n        circle = Circle()\n        self.add(circle)\n        self.wait(1)\n        self.remove(circle)\n        self.wait(1)"
+  },
+  {
+    "id": "mb085_example_boxes",
+    "difficulty": "easy",
+    "category": "geometry",
+    "prompt": "Display six identical squares arranged in a grid with two rows and three columns, with a small space between each square, all centered on the screen.",
+    "expected_concepts": [
+      "Scene",
+      "VGroup",
+      "Square"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "ExampleBoxes",
+    "reference_code": "from manim import *\n\nclass ExampleBoxes(Scene):\n    def construct(self):\n        boxes=VGroup(*[Square() for s in range(0,6)])\n        boxes.arrange_in_grid(rows=2, buff=0.1)\n        self.add(boxes)"
+  },
+  {
+    "id": "mb086_simple_color",
+    "difficulty": "easy",
+    "category": "text_tex",
+    "prompt": "Display the text \"RED COLOR\" in red at the center of the screen.",
+    "expected_concepts": [
+      "Scene",
+      "Text"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "SimpleColor",
+    "reference_code": "from manim import *\n\nclass SimpleColor(Scene):\n    def construct(self):\n        col = Text(\"RED COLOR\", color=RED)\n        self.add(col)"
+  },
+  {
+    "id": "mb087_line_spacing",
+    "difficulty": "easy",
+    "category": "text_tex",
+    "prompt": "Display two versions of the text \"Hello\\nWorld\" side by side with a large gap between them. The first version has normal line spacing between \"Hello\" and \"World\", while the second version has much wider line spacing.",
+    "expected_concepts": [
+      "Scene",
+      "Text",
+      "Group"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "LineSpacing",
+    "reference_code": "from manim import *\n\nclass LineSpacing(Scene):\n    def construct(self):\n        a = Text(\"Hello\\nWorld\", line_spacing=1)\n        b = Text(\"Hello\\nWorld\", line_spacing=4)\n        self.add(Group(a,b).arrange(LEFT, buff=5))"
+  },
+  {
+    "id": "mb088_arrow_tips_showcase",
+    "difficulty": "medium",
+    "category": "text_tex",
+    "prompt": "Display a vertical list of eight horizontal arrows, each with a different tip style, aligned from top to bottom. Each arrow points from left to right and is accompanied by a smaller, scaled-down version to its right. To the left of each large arrow is a blue label in monospaced font indicating the name of the tip style. The top arrow is yellow with the label \"Default (YELLOW)\", while the rest use default coloring and various tip shapes such as triangle, square, circle, and stealth.",
+    "expected_concepts": [
+      "Scene",
+      "Arrow",
+      "ArrowTriangleTip",
+      "ArrowSquareTip",
+      "ArrowSquareFilledTip",
+      "ArrowCircleTip",
+      "ArrowCircleFilledTip",
+      "StealthTip"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "ArrowTipsShowcase",
+    "reference_code": "from manim import *\n\nclass ArrowTipsShowcase(Scene):\n    def construct(self):\n        tip_names = [\n            'Default (YELLOW)', 'ArrowTriangleTip', 'Default', 'ArrowSquareTip',\n            'ArrowSquareFilledTip', 'ArrowCircleTip', 'ArrowCircleFilledTip', 'StealthTip'\n        ]\n\n        big_arrows = [\n            Arrow(start=[-4, 3.5, 0], end=[2, 3.5, 0], color=YELLOW),\n            Arrow(start=[-4, 2.5, 0], end=[2, 2.5, 0], tip_shape=ArrowTriangleTip),\n            Arrow(start=[-4, 1.5, 0], end=[2, 1.5, 0]),\n            Arrow(start=[-4, 0.5, 0], end=[2, 0.5, 0], tip_shape=ArrowSquareTip),\n\n            Arrow([-4, -0.5, 0], [2, -0.5, 0], tip_shape=ArrowSquareFilledTip),\n            Arrow([-4, -1.5, 0], [2, -1.5, 0], tip_shape=ArrowCircleTip),\n            Arrow([-4, -2.5, 0], [2, -2.5, 0], tip_shape=ArrowCircleFilledTip),\n            Arrow([-4, -3.5, 0], [2, -3.5, 0], tip_shape=StealthTip)\n        ]\n\n        small_arrows = (\n            arrow.copy().scale(0.5, scale_tips=True).next_to(arrow, RIGHT) for arrow in big_arrows\n        )\n\n        labels = (\n            Text(tip_names[i], font='monospace', font_size=20, color=BLUE).next_to(big_arrows[i], LEFT) for i in range(len(big_arrows))\n        )\n\n        self.add(*big_arrows, *small_arrows, *labels)"
+  },
+  {
+    "id": "mb089_triangle_example",
+    "difficulty": "easy",
+    "category": "geometry",
+    "prompt": "Display two triangles arranged horizontally:\n\n1. A standard triangle on the left.\n2. A larger triangle on the right, scaled up by a factor of 2 and rotated 60 degrees, creating a dynamic contrast in size and orientation.",
+    "expected_concepts": [
+      "Scene",
+      "Triangle",
+      "Group"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "TriangleExample",
+    "reference_code": "from manim import *\n\nclass TriangleExample(Scene):\n    def construct(self):\n        triangle_1 = Triangle()\n        triangle_2 = Triangle().scale(2).rotate(60*DEGREES)\n        tri_group = Group(triangle_1, triangle_2).arrange(buff=1)\n        self.add(tri_group)"
+  },
+  {
+    "id": "mb090_dissipating_path_example",
+    "difficulty": "easy",
+    "category": "updater_motion",
+    "prompt": "Display a red dot starting on the right side of the screen. As it moves left in two curved arcs, it leaves behind a fading trail. The trail gradually disappears over time, creating a dissipating path effect with a short persistence of 0.5 seconds.",
+    "expected_concepts": [
+      "Scene",
+      "Dot",
+      "TracedPath"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "DissipatingPathExample",
+    "reference_code": "from manim import *\n\nclass DissipatingPathExample(Scene):\n    def construct(self):\n        a = Dot(RIGHT * 2)\n        b = TracedPath(a.get_center, dissipating_time=0.5, stroke_opacity=[0, 1])\n        self.add(a, b)\n        self.play(a.animate(path_arc=PI / 4).shift(LEFT * 2))\n        self.play(a.animate(path_arc=-PI / 4).shift(LEFT * 2))\n        self.wait()"
+  },
+  {
+    "id": "mb091_difference_example",
+    "difficulty": "easy",
+    "category": "geometry",
+    "prompt": "Display a solid red square on the left and a solid blue circle overlapping it slightly from the top right. On the right side of the screen, show a green shape representing the difference—where the overlapping part of the circle has been subtracted from the square.",
+    "expected_concepts": [
+      "Scene",
+      "Square",
+      "Circle",
+      "Difference"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "DifferenceExample",
+    "reference_code": "from manim import *\n\nclass DifferenceExample(Scene):\n    def construct(self):\n        sq = Square(color=RED, fill_opacity=1)\n        sq.move_to([-2, 0, 0])\n        cr = Circle(color=BLUE, fill_opacity=1)\n        cr.move_to([-1.3, 0.7, 0])\n        un = Difference(sq, cr, color=GREEN, fill_opacity=1)\n        un.move_to([1.5, 0, 0])\n        self.add(sq, cr, un)"
+  },
+  {
+    "id": "mb092_annulus_example",
+    "difficulty": "easy",
+    "category": "geometry",
+    "prompt": "Display two annuli centered vertically on screen: a larger black ring shifted upward, and a smaller red ring positioned just below it.",
+    "expected_concepts": [
+      "Scene",
+      "Annulus"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "AnnulusExample",
+    "reference_code": "from manim import *\n\nclass AnnulusExample(Scene):\n    def construct(self):\n        annulus_1 = Annulus(inner_radius=0.5, outer_radius=1).shift(UP)\n        annulus_2 = Annulus(inner_radius=0.3, outer_radius=0.6, color=RED).next_to(annulus_1, DOWN)\n        self.add(annulus_1, annulus_2)"
+  },
+  {
+    "id": "mb093_double_arrow_example2",
+    "difficulty": "easy",
+    "category": "geometry",
+    "prompt": "Display a square with three horizontal double-headed arrows passing through it from left to right. Each arrow has no spacing from the square’s edges and differs in tip size and color:\n\n1. The first arrow is standard.\n2. The second arrow is yellow with shorter tips.\n3. The third arrow is blue with longer tips.\n\nThe arrows are stacked vertically below the square.",
+    "expected_concepts": [
+      "Scene",
+      "Square",
+      "DoubleArrow",
+      "Group"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "DoubleArrowExample2",
+    "reference_code": "from manim import *\n\nclass DoubleArrowExample2(Scene):\n    def construct(self):\n        box = Square()\n        p1 = box.get_left()\n        p2 = box.get_right()\n        d1 = DoubleArrow(p1, p2, buff=0)\n        d2 = DoubleArrow(p1, p2, buff=0, tip_length=0.2, color=YELLOW)\n        d3 = DoubleArrow(p1, p2, buff=0, tip_length=0.4, color=BLUE)\n        Group(d1, d2, d3).arrange(DOWN)\n        self.add(box, d1, d2, d3)"
+  },
+  {
+    "id": "mb094_linear_nn",
+    "difficulty": "hard",
+    "category": "graph_network",
+    "prompt": "Display a layered neural network graph with four layers of nodes arranged in a partite layout. The layers contain 2, 3, 3, and 2 nodes respectively. Each node in one layer is connected to every node in the next layer, forming a fully connected feedforward structure. The nodes are evenly spaced and styled as small circles, visually representing a simple artificial neural network architecture.",
+    "expected_concepts": [
+      "Scene",
+      "np",
+      "Graph"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Advanced",
+    "scene_name": "LinearNN",
+    "reference_code": "from manim import *\n\nclass LinearNN(Scene):\n    def construct(self):\n        edges = []\n        partitions = []\n        c = 0\n        layers = [2, 3, 3, 2]  # the number of neurons in each layer\n\n        for i in layers:\n            partitions.append(list(range(c + 1, c + i + 1)))\n            c += i\n        for i, v in enumerate(layers[1:]):\n                last = sum(layers[:i+1])\n                for j in range(v):\n                    for k in range(last - layers[i], last):\n                        edges.append((k + 1, j + last + 1))\n\n        vertices = np.arange(1, sum(layers) + 1)\n\n        graph = Graph(\n            vertices,\n            edges,\n            layout='partite',\n            partitions=partitions,\n            layout_scale=3,\n            vertex_config={'radius': 0.20},\n        )\n        self.add(graph)"
+  },
+  {
+    "id": "mb095_point_to_coords_example",
+    "difficulty": "medium",
+    "category": "tables_matrices",
+    "prompt": "Display a set of axes with labeled coordinates, then show a small circle positioned in the upper right quadrant. A matrix label appears to the right of the circle, showing the circle’s coordinates relative to the axes. A dot marks the rightmost point of the circle.",
+    "expected_concepts": [
+      "Scene",
+      "Axes",
+      "Circle",
+      "np",
+      "Matrix",
+      "Dot"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Intermediate",
+    "scene_name": "PointToCoordsExample",
+    "reference_code": "from manim import *\n\nclass PointToCoordsExample(Scene):\n    def construct(self):\n        ax = Axes(x_range=[0, 10, 2]).add_coordinates()\n        circ = Circle(radius=0.5).shift(UR * 2)\n\n        # get the coordinates of the circle with respect to the axes\n        coords = np.around(ax.point_to_coords(circ.get_right()), decimals=2)\n\n        label = (\n            Matrix([[coords[0]], [coords[1]]]).scale(0.75).next_to(circ, RIGHT)\n        )\n\n        self.add(ax, circ, label, Dot(circ.get_right()))"
+  },
+  {
+    "id": "mb096_line_joint_variants",
+    "difficulty": "easy",
+    "category": "text_tex",
+    "prompt": "Display a series of thick green V-shaped lines, each demonstrating a different line joint style (such as miter, bevel, or round) at the corner where the two segments meet. The lines are arranged horizontally with equal spacing, and each one is labeled below with the name of its corresponding joint type, allowing for easy visual comparison of the joint styles.",
+    "expected_concepts": [
+      "Scene",
+      "VMobject",
+      "np",
+      "VGroup",
+      "LineJointType",
+      "Text"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "LineJointVariants",
+    "reference_code": "from manim import *\n\nclass LineJointVariants(Scene):\n    def construct(self):\n        mob = VMobject(stroke_width=20, color=GREEN).set_points_as_corners([\n            np.array([-2, 0, 0]),\n            np.array([0, 0, 0]),\n            np.array([-2, 1, 0]),\n        ])\n        lines = VGroup(*[mob.copy() for _ in range(len(LineJointType))])\n        for line, joint_type in zip(lines, LineJointType):\n            line.joint_type = joint_type\n\n        lines.arrange(RIGHT, buff=1)\n        self.add(lines)\n        for line in lines:\n            label = Text(line.joint_type.name).next_to(line, DOWN)\n            self.add(label)"
+  },
+  {
+    "id": "mb097_mobject_matrix_example",
+    "difficulty": "easy",
+    "category": "tables_matrices",
+    "prompt": "Display a 2×2 matrix composed of graphical objects:\n\n- A small circle in the top-left,\n- A small square in the top-right,\n- A large \\( \\pi \\) symbol in the bottom-left,\n- A small star in the bottom-right.\n\nThe matrix appears on screen without animation.",
+    "expected_concepts": [
+      "Scene",
+      "Circle",
+      "Square",
+      "MathTex",
+      "Star",
+      "MobjectMatrix"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "MobjectMatrixExample",
+    "reference_code": "from manim import *\n\nclass MobjectMatrixExample(Scene):\n    def construct(self):\n        a = Circle().scale(0.3)\n        b = Square().scale(0.3)\n        c = MathTex(\"\\\\pi\").scale(2)\n        d = Star().scale(0.3)\n        m0 = MobjectMatrix([[a, b], [c, d]])\n        self.add(m0)"
+  },
+  {
+    "id": "mb098_set_fill",
+    "difficulty": "easy",
+    "category": "geometry",
+    "prompt": "Display a large white square in the center of the screen. Below it, three circles are arranged horizontally:\n\n- The first circle is green with 80% opacity.\n- The second circle is yellow with full opacity (default).\n- The third circle is a light red color (`#FF2135`) with 20% opacity.\n\nThis demonstrates different fill colors and opacities applied to shapes.",
+    "expected_concepts": [
+      "Scene",
+      "Square",
+      "Circle",
+      "Group"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "SetFill",
+    "reference_code": "from manim import *\n\nclass SetFill(Scene):\n    def construct(self):\n        square = Square().scale(2).set_fill(WHITE,1)\n        circle1 = Circle().set_fill(GREEN,0.8)\n        circle2 = Circle().set_fill(YELLOW) # No fill_opacity\n        circle3 = Circle().set_fill(color = '#FF2135', opacity = 0.2)\n        group = Group(circle1,circle2,circle3).arrange()\n        self.add(square)\n        self.add(group)"
+  },
+  {
+    "id": "mb099_graph_manual_position",
+    "difficulty": "easy",
+    "category": "graph_network",
+    "prompt": "Display a graph with four nodes manually positioned to form an asymmetric shape: node 1 at the center-left, node 2 at the upper right, node 3 at the lower right, and node 4 at the far left. The nodes are connected in a loop, forming a closed quadrilateral with edges linking them in sequence.",
+    "expected_concepts": [
+      "Scene",
+      "Graph"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "GraphManualPosition",
+    "reference_code": "from manim import *\n\nclass GraphManualPosition(Scene):\n    def construct(self):\n        vertices = [1, 2, 3, 4]\n        edges = [(1, 2), (2, 3), (3, 4), (4, 1)]\n        lt = {1: [0, 0, 0], 2: [1, 1, 0], 3: [1, -1, 0], 4: [-1, 0, 0]}\n        G = Graph(vertices, edges, layout=lt)\n        self.add(G)"
+  },
+  {
+    "id": "mb100_pgroup_example",
+    "difficulty": "easy",
+    "category": "animation",
+    "prompt": "Display a group of three point cloud dots arranged horizontally. The left dot is large and blue, the center dot is default-sized, and the right dot is the largest with a pink outline. All three are shown together as a single grouped object centered on the screen.",
+    "expected_concepts": [
+      "Scene",
+      "PointCloudDot",
+      "PGroup"
+    ],
+    "source": "SuienR/ManimBench-v1",
+    "source_type": "Basic",
+    "scene_name": "PgroupExample",
+    "reference_code": "from manim import *\n\nclass PgroupExample(Scene):\n    def construct(self):\n\n        p1 = PointCloudDot(radius=1, density=20, color=BLUE)\n        p1.move_to(4.5 * LEFT)\n        p2 = PointCloudDot()\n        p3 = PointCloudDot(radius=1.5, stroke_width=2.5, color=PINK)\n        p3.move_to(4.5 * RIGHT)\n        pList = PGroup(p1, p2, p3)\n\n        self.add(pList)"
+  }
+]

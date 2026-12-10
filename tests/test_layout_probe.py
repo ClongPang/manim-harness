@@ -121,3 +121,70 @@ def test_build_probe_wrapper_source_compiles_cleanly() -> None:
     assert "from scene import MyTestScene as _OrigScene" in src
     assert "class MyTestScene(_OrigScene):" in src
     assert "layout_probe.json" in src
+
+
+def test_text_on_curve_violation_and_boxed_text_allowed() -> None:
+    snapshots = [
+        {
+            "step": 1,
+            "objects": [
+                {
+                    "label": "FunctionGraph#1",
+                    "is_text": False,
+                    "is_background": False,
+                    "is_curve_or_line": True,
+                    "box": [-2.0, -1.0, 2.0, 1.0],
+                },
+                {
+                    "label": "Square#2",
+                    "is_text": False,
+                    "is_background": False,
+                    "is_curve_or_line": False,
+                    "box": [-4.0, -2.0, -2.5, -0.5],
+                },
+                {
+                    "label": "Text('Boxed')",
+                    "is_text": True,
+                    "is_background": False,
+                    "box": [-3.8, -1.6, -2.7, -0.9],
+                },
+                {
+                    "label": "MathTex('y=x^2')",
+                    "is_text": True,
+                    "is_background": False,
+                    "box": [-1.0, -0.4, 1.0, 0.4],
+                },
+            ],
+        }
+    ]
+    # Disabled by default to avoid diagonal-line AABB false positives
+    res_default = analyze_frame_snapshots(snapshots)
+    assert res_default.passed is True
+
+    # Still enforced when explicitly opted in
+    res = analyze_frame_snapshots(snapshots, check_text_on_mobject=True)
+    assert res.passed is False
+    assert len(res.violations) == 1
+    assert res.violations[0].type == "TEXT_ON_MOBJECT"
+    assert res.violations[0].object_a == "MathTex('y=x^2')"
+    assert res.violations[0].object_b == "FunctionGraph#1"
+
+
+def test_dynamic_camera_frame_bounds() -> None:
+    # MovingCameraScene panned right to x in [2, 16], so x=10.0 is in-bounds
+    snapshots = [
+        {
+            "step": 1,
+            "frame_bounds": [2.0, -4.0, 16.0, 4.0],
+            "objects": [
+                {
+                    "label": "Text('Panned')",
+                    "is_text": True,
+                    "is_background": False,
+                    "box": [9.0, -0.5, 11.0, 0.5],
+                }
+            ],
+        }
+    ]
+    res = analyze_frame_snapshots(snapshots)
+    assert res.passed is True

@@ -271,8 +271,7 @@ def concat_videos(
     except Exception:  # noqa: BLE001
         pass
 
-    shutil.copy2(existing[0], output_path)
-    return output_path
+    return None
 
 
 def merge_scene_subtitles(
@@ -437,6 +436,7 @@ def run_multi_scene(
                     on_event=_forward_event,
                     enable_narration=enable_narration,
                     tts_voice=tts_voice,
+                    cancel_event=cancel_event,
                 )
 
             kf_dir = scene_dir / "keyframes"
@@ -508,6 +508,8 @@ def run_multi_scene(
             )
         )
         final_video = stitcher(video_inputs, output_dir / "final.mp4")
+        if final_video is None:
+            _emit({"type": "stitching_failed", "job_id": job_id, "count": len(video_inputs)})
 
     subtitles_file = merge_scene_subtitles(
         scene_results=scene_results,
@@ -524,7 +526,7 @@ def run_multi_scene(
         all_ok = all(s.status == "succeeded" for s in scene_results)
         if final_video is not None and all_ok:
             overall_status = "succeeded"
-        elif final_video is not None:
+        elif final_video is not None or bool(video_inputs):
             overall_status = "partial"
         else:
             overall_status = "failed"

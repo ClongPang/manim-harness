@@ -12,7 +12,7 @@
 START
   │
   ▼
-[retrieve_memory]  (SQLite WAL + FTS5 + Jaccard relevance-gated M+ / M-)
+[retrieve_memory]  (SQLite WAL + FTS5 BM25 + Bigram Cosine relevance-gated M+ / M-)
   │
   ▼
 [generate]         (LiteLLM + exponential backoff retry + timeout guard)
@@ -83,7 +83,7 @@ Real keyframes extracted directly from the `eval_outputs_hard` (`V0`) and `eval_
 
 - **Two-Stage Deterministic + Multimodal Funnel**: Instead of sending every render straight to an expensive VLM, `layout_probe.py` injects a lightweight post-render wrapper inside the Docker sandbox to check rest-frame axis-aligned bounding boxes (AABB) for out-of-bounds clipping and foreground label overlaps at zero LLM cost; only geometrically clean renders invoke `qwen3.8-flash`.
 - **Motion-Aware Settled Keyframe Sampling**: Evenly spaced timestamp sampling frequently hits Manim `Transform` or fade transitions, causing VLM false-positive "ghosting/garbled text" rejections. `vlm_reviewer.py` probes 4fps `64x36` grayscale rawvideo frames and picks low-motion, non-blank settled frames within each target window.
-- **Relevance-Gated Dual-Channel Memory ($M^+/M^-$)**: Early V3 tests revealed that unconditional FTS5/Jaccard top-k retrieval polluted unrelated tasks (e.g., injecting gradient-descent pitfalls into graph BFS scenes, dropping Pass@1 to 0%). Enforcing stopword filtering, `min_relevance=0.25` gating, `snippet_min_relevance=0.45`, and Manim render-log stripping eliminated cross-domain pollution while lifting memory-hit tasks to 100% Pass@1.
+- **Relevance-Gated Dual-Channel Memory ($M^+/M^-$)**: Early V3 tests revealed that unconditional FTS5/similarity top-k retrieval polluted unrelated tasks (e.g., injecting gradient-descent pitfalls into graph BFS scenes, dropping Pass@1 to 0%). Enforcing stopword filtering, `min_relevance=0.25` gating (hybrid FTS5 BM25 + unigram/bigram cosine similarity), `snippet_min_relevance=0.45`, and Manim render-log stripping eliminated cross-domain pollution while lifting memory-hit tasks to 100% Pass@1.
 
 ---
 
@@ -92,12 +92,16 @@ Real keyframes extracted directly from the `eval_outputs_hard` (`V0`) and `eval_
 ```text
 manim-harness/
 ├── benchmarks/
-│   └── manim_bench_mini.json       # 15 stratified tasks (5 easy / 5 medium / 5 hard)
+│   ├── manim_bench_mini.json       # 15 stratified tasks (5 easy / 5 medium / 5 hard)
+│   ├── manim_bench_v1.json         # 100 official ManimBench (v1) test tasks (see benchmarks/README.md)
+│   └── manibench_pilot.json        # 12 ManiBench pilot tasks with VLM rubrics
 ├── docker/
 │   └── Dockerfile                  # Hardened sandbox based on manimcommunity/manim:stable
 ├── docs/assets/                    # Before/After benchmark keyframe PNGs
 ├── scripts/
-│   └── export_manim_symbols.py     # Exports Manim CE 0.22.1 symbol table from sandbox
+│   ├── export_manim_symbols.py     # Exports Manim CE 0.22.1 symbol table from sandbox
+│   ├── import_manimbench_v1.py     # Converts ManimBench v1 test parquet -> benchmarks/manim_bench_v1.json
+│   └── import_manibench.py         # Converts ManiBench pilot JSON -> benchmarks/manibench_pilot.json
 ├── src/manim_harness/
 │   ├── cli.py                      # check / build-sandbox / run / eval / report / serve / memory CLI
 │   ├── config.py                   # Pydantic settings (.env, LLM + VLM + Memory config)

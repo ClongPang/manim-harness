@@ -38,3 +38,5 @@ class HarnessState(TypedDict):
     memory_saved_pos: int
     memory_saved_neg: int
     narration_context: str
+    target_duration_sec: Optional[float]
+    vlm_rubric: str

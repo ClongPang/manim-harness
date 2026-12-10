@@ -18,7 +18,7 @@
    - **无网加固 Docker 沙箱与并发池**：`--network=none` 容器隔离（内存/CPU/PID 限额与超时强杀）+ `ThreadPoolExecutor` 多分镜并发；
    - **两阶段确定性漏斗**：10ms AST 静态预检（基于 586 个 Manim CE 0.22.1 导出符号）+ 0 Token 静止帧 AABB 越界/重叠探针，提前过滤低级错误再进入 VLM；
    - **4fps 运动感知静止抽帧**：基于灰度帧间差分，避开 `Transform` 渐变重影帧；
-   - **相关性门控双通道记忆（$M^+/M^-$）**：SQLite WAL + FTS5 + Jaccard 相关性阈值与日志噪声清洗，彻底消除跨领域上下文污染；
+   - **相关性门控双通道记忆（$M^+/M^-$）**：SQLite WAL + FTS5 BM25 + Unigram/Bigram 余弦相似度阈值与日志噪声清洗，彻底消除跨领域上下文污染；
    - **Audio-First 音画同步 + 消费级 Studio**：免费 Edge TTS 先测每句语音秒数并反向约束 Manim `run_time` / `self.wait`，自动生成同步 WebVTT 字幕与渐进式披露浅色 Studio UI。
 
 ---
@@ -55,7 +55,7 @@ flowchart LR
 | **AST 预检** | [ast_checker.py](../src/manim_harness/precheck/ast_checker.py)、[manim_symbols.json](../src/manim_harness/precheck/manim_symbols.json) | 约 10ms 检测语法错误、`Scene` 缺失、危险系统调用、ManimGL 废弃 API 及未知符号建议 |
 | **Docker 沙箱** | [docker_runner.py](../src/manim_harness/sandbox/docker_runner.py)、[Dockerfile](../docker/Dockerfile) | `--network=none` 只读/限额沙箱、超时强制 `docker kill` 与探针包装注入 |
 | **几何与视觉验证** | [layout_probe.py](../src/manim_harness/verify/layout_probe.py)、[vlm_reviewer.py](../src/manim_harness/verify/vlm_reviewer.py) | 静止帧 AABB 越界/重叠定量探测；4fps `64x36` 灰度差分稳态抽帧 + 阿里百炼 `qwen3.8-flash` 视觉审校 |
-| **双通道情景记忆** | [episodic_memory.py](../src/manim_harness/memory/episodic_memory.py) | SQLite WAL + FTS5 + Jaccard 门控检索（`min_relevance=0.25`）与异常摘要清洗 |
+| **双通道情景记忆** | [episodic_memory.py](../src/manim_harness/memory/episodic_memory.py) | SQLite WAL + FTS5 BM25 + 余弦相似度门控检索（`min_relevance=0.25`）与异常摘要清洗 |
 | **Edge TTS 配音** | [tts.py](../src/manim_harness/audio/tts.py) | 中/英音色自动匹配、逐句语音测时、`run_time`/`wait` 约束生成、MP3 拼接、WebVTT 字幕与 `tpad` 补帧混流 |
 | **多分镜并发编排** | [multi_scene.py](../src/manim_harness/pipeline/multi_scene.py) | 1..4 分镜 LLM 规划、`ThreadPoolExecutor` 并发沙箱渲染、FFmpeg 带音轨拼接与整片字幕时间轴合并 |
 | **Web Studio 服务** | [app.py](../src/manim_harness/server/app.py)、[index.html](../src/manim_harness/server/static/index.html) | FastAPI 异步任务队列、全局并发信号量、磁盘持久化、SSE 事件流、取消/源码/旁白接口与浅色渐进披露 UI |

@@ -29,6 +29,12 @@ class Settings(BaseSettings):
     vlm_api_base: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     vlm_min_score: int = 7
 
+    # Optional heterogeneous external judge for offline `report --grade-all`
+    judge_model: str = ""
+    judge_api_key: str = ""
+    judge_api_base: str = ""
+    judge_min_score: int = 7
+
     memory_db_path: str = "data/episodic_memory.db"
     memory_top_k_pos: int = 2
     memory_top_k_neg: int = 3
