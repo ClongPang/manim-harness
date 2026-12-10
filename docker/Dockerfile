@@ -1,0 +1,6 @@
+FROM manimcommunity/manim:stable
+
+WORKDIR /work
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1

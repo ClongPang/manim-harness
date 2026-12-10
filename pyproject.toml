@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "manim-harness"
+version = "0.1.0"
+description = "Self-healing Manim animation generation agent harness with Docker sandbox, static AST precheck, geometry probing, and dual-channel episodic memory."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "langgraph>=0.2.0",
+    "litellm>=1.50.0",
+    "pydantic>=2.7.0",
+    "pydantic-settings>=2.3.0",
+    "typer>=0.12.0",
+    "rich>=13.7.0",
+    "python-dotenv>=1.0.0",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "edge-tts>=7.0.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
+]
+
+[project.scripts]
+manim-harness = "manim_harness.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/manim_harness"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "docker: tests requiring a running Docker daemon and built sandbox image",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

@@ -1,0 +1,107 @@
+[
+  {
+    "id": "e01_pythagorean",
+    "difficulty": "easy",
+    "category": "geometry",
+    "prompt": "Visualize the Pythagorean theorem a^2 + b^2 = c^2 with a right triangle, squares built on its three sides, and clear labels.",
+    "expected_concepts": ["Polygon", "Square", "MathTex"]
+  },
+  {
+    "id": "e02_bubble_sort",
+    "difficulty": "easy",
+    "category": "algorithm",
+    "prompt": "Animate bubble sort on the array [4, 2, 5, 1] showing element boxes, comparisons, and step-by-step swaps until sorted.",
+    "expected_concepts": ["Square", "Text", "Swap"]
+  },
+  {
+    "id": "e03_sine_wave",
+    "difficulty": "easy",
+    "category": "calculus",
+    "prompt": "Plot y = sin(x) and y = cos(x) on labeled Axes from -pi to pi with a clear legend and animated curve drawing.",
+    "expected_concepts": ["Axes", "plot", "MathTex"]
+  },
+  {
+    "id": "e04_unit_circle",
+    "difficulty": "easy",
+    "category": "trigonometry",
+    "prompt": "Show a unit circle with a moving point at angle theta using a ValueTracker, displaying its cos(theta) and sin(theta) projections.",
+    "expected_concepts": ["Circle", "ValueTracker", "Dot", "Line"]
+  },
+  {
+    "id": "e05_binary_search",
+    "difficulty": "easy",
+    "category": "algorithm",
+    "prompt": "Demonstrate binary search for target 7 in sorted array [1, 3, 5, 7, 9, 11] with left, mid, and right pointers.",
+    "expected_concepts": ["VGroup", "Arrow", "Text"]
+  },
+  {
+    "id": "m01_gradient_descent",
+    "difficulty": "medium",
+    "category": "ml",
+    "prompt": "Animate gradient descent on f(x) = x^2 starting from x = 3.5 using a rolling Dot and tangent Line converging toward the minimum.",
+    "expected_concepts": ["Axes", "Dot", "TangentLine", "ValueTracker"]
+  },
+  {
+    "id": "m02_matrix_transform",
+    "difficulty": "medium",
+    "category": "linear_algebra",
+    "prompt": "Show a 2D linear transformation [[2, 1], [0, 1]] applied to a NumberPlane grid along with basis vectors i-hat and j-hat.",
+    "expected_concepts": ["NumberPlane", "Vector", "apply_matrix"]
+  },
+  {
+    "id": "m03_bfs_graph",
+    "difficulty": "medium",
+    "category": "algorithm",
+    "prompt": "Animate Breadth-First Search (BFS) traversal on a 6-node graph starting at node A, highlighting visited nodes and edges level by level.",
+    "expected_concepts": ["Circle", "Line", "Text"]
+  },
+  {
+    "id": "m04_riemann_sum",
+    "difficulty": "medium",
+    "category": "calculus",
+    "prompt": "Illustrate Riemann sum approximation of the area under y = 0.25*x^2 + 1 from x = 0 to 4 as rectangles refine from 4 to 16.",
+    "expected_concepts": ["Axes", "get_riemann_rectangles"]
+  },
+  {
+    "id": "m05_dot_product_projection",
+    "difficulty": "medium",
+    "category": "linear_algebra",
+    "prompt": "Visualize the geometric meaning of dot product u . v as the orthogonal projection of vector u onto vector v on a NumberPlane.",
+    "expected_concepts": ["NumberPlane", "Arrow", "DashedLine", "MathTex"]
+  },
+  {
+    "id": "h01_attention_mechanism",
+    "difficulty": "hard",
+    "category": "ml",
+    "prompt": "Explain scaled dot-product self-attention Attention(Q,K,V) = softmax(QK^T / sqrt(d_k))V visually with token blocks, Q/K/V vectors, score heatmap grid, and weighted sum output.",
+    "expected_concepts": ["VGroup", "MathTex", "Arrow"]
+  },
+  {
+    "id": "h02_fourier_epicycles",
+    "difficulty": "hard",
+    "category": "signal_processing",
+    "prompt": "Animate Fourier series approximation of a square wave using rotating epicycles (circles and rotating vectors) tracing the waveform over time.",
+    "expected_concepts": ["Circle", "Line", "ValueTracker", "TracedPath"]
+  },
+  {
+    "id": "h03_quicksort_partition",
+    "difficulty": "hard",
+    "category": "algorithm",
+    "prompt": "Visualize Lomuto partition in quicksort on [7, 2, 9, 4, 1, 5] with pivot 5, moving pointers i and j, element swaps, and final pivot placement.",
+    "expected_concepts": ["Square", "Arrow", "Text"]
+  },
+  {
+    "id": "h04_bayes_theorem_area",
+    "difficulty": "hard",
+    "category": "probability",
+    "prompt": "Demonstrate Bayes theorem P(A|B) = P(B|A)P(A)/P(B) visually using a partitioned unit square probability area diagram with highlighted conditional regions.",
+    "expected_concepts": ["Square", "Rectangle", "MathTex"]
+  },
+  {
+    "id": "h05_3d_saddle_surface",
+    "difficulty": "hard",
+    "category": "multivariable_calculus",
+    "prompt": "Render a 3D saddle surface z = x^2 - y^2 on ThreeDAxes using ThreeDScene, orbit the camera smoothly, and highlight the saddle point at the origin.",
+    "expected_concepts": ["ThreeDScene", "ThreeDAxes", "Surface"]
+  }
+]

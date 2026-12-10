@@ -1,0 +1,1861 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MathMotion Studio · manim-harness</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
+  <style>
+    :root {
+      --bg-canvas: #f5f5f7;
+      --bg-surface: #ffffff;
+      --bg-secondary: #f8f9fb;
+      --bg-track: #ebedf0;
+      --bg-hover: #f0f2f5;
+
+      --border-hairline: rgba(15, 23, 42, 0.08);
+      --border-medium: rgba(15, 23, 42, 0.14);
+
+      --ink-primary: #1d1d1f;
+      --ink-secondary: #515154;
+      --ink-tertiary: #86868b;
+
+      --apple-blue: #0071e3;
+      --apple-blue-hover: #0077ed;
+      --indigo: #5e5ce6;
+      --ios-green: #34c759;
+      --green-ink: #137333;
+      --green-bg: #e6f4ea;
+      --amber-ink: #b06000;
+      --amber-bg: #fef7e0;
+      --red-ink: #c5221f;
+      --red-bg: #fce8e6;
+      --blue-bg: #e8f0fe;
+
+      --radius-sm: 10px;
+      --radius-md: 14px;
+      --radius-lg: 20px;
+      --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.04), 0 10px 28px -12px rgba(15, 23, 42, 0.08);
+      --shadow-pill: 0 1px 3px rgba(0, 0, 0, 0.11), 0 1px 1px rgba(0, 0, 0, 0.04);
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Google Sans", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100vh;
+      font-family: var(--font-sans);
+      color: var(--ink-primary);
+      background:
+        radial-gradient(ellipse 80% 45% at 15% -10%, rgba(0, 113, 227, 0.055), transparent 60%),
+        radial-gradient(ellipse 70% 40% at 88% -8%, rgba(94, 92, 230, 0.045), transparent 55%),
+        var(--bg-canvas);
+      -webkit-font-smoothing: antialiased;
+      font-size: 13.5px;
+      line-height: 1.55;
+    }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, 0.14); border-radius: 999px; }
+
+    /* Progressive disclosure: developer elements hidden by default */
+    .dev-only { display: none !important; }
+    body.dev-mode .dev-only { display: revert !important; }
+    body.dev-mode .dev-only.dev-flex { display: flex !important; }
+    body.dev-mode .dev-only.dev-inline { display: inline-flex !important; }
+    body.dev-mode .dev-only.dev-block { display: block !important; }
+
+    /* Top Frosted Navigation */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      height: 58px;
+      padding: 0 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      background: rgba(255, 255, 255, 0.84);
+      backdrop-filter: saturate(180%) blur(20px);
+      -webkit-backdrop-filter: saturate(180%) blur(20px);
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      min-width: 0;
+    }
+    .brand-mark {
+      width: 32px;
+      height: 32px;
+      border-radius: 10px;
+      background: linear-gradient(145deg, #0071e3, #5e5ce6);
+      display: grid;
+      place-items: center;
+      color: #ffffff;
+      box-shadow: 0 4px 12px rgba(0, 113, 227, 0.25);
+      flex-shrink: 0;
+    }
+    .brand-name {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      white-space: nowrap;
+      color: var(--ink-primary);
+    }
+    .brand-sub {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-tertiary);
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-hairline);
+      color: var(--ink-secondary);
+    }
+    .status-pill.ok { color: var(--green-ink); background: var(--green-bg); border-color: transparent; }
+    .status-pill.err { color: var(--red-ink); background: var(--red-bg); border-color: transparent; }
+    .status-dot-sm { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+    .dev-toggle-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    /* Developer Env Bar (only shown in dev-mode) */
+    .dev-env-strip {
+      max-width: 1440px;
+      margin: 12px auto 0;
+      padding: 0 28px;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .env-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 500;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      color: var(--ink-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+    .env-chip.ok { color: var(--green-ink); background: var(--green-bg); border-color: transparent; }
+    .env-chip.warn { color: var(--amber-ink); background: var(--amber-bg); border-color: transparent; }
+    .env-chip.err { color: var(--red-ink); background: var(--red-bg); border-color: transparent; }
+
+    .service-banner {
+      display: none;
+      max-width: 1440px;
+      margin: 14px auto 0;
+      padding: 11px 18px;
+      border-radius: var(--radius-md);
+      background: var(--red-bg);
+      color: var(--red-ink);
+      font-size: 12.5px;
+      font-weight: 500;
+      align-items: center;
+      gap: 10px;
+    }
+    .service-banner.show { display: flex; }
+
+    /* Workspace Layout */
+    .workspace {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 22px 28px 44px;
+      display: grid;
+      grid-template-columns: 380px minmax(0, 1fr);
+      gap: 24px;
+      align-items: start;
+    }
+    @media (max-width: 1080px) {
+      .workspace { grid-template-columns: 1fr; padding: 16px; }
+    }
+
+    .panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-lg);
+      padding: 22px;
+      box-shadow: var(--shadow-card);
+    }
+    .panel + .panel { margin-top: 18px; }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .panel-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      color: var(--ink-primary);
+    }
+    .panel-title svg { color: var(--apple-blue); }
+
+    .step-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-primary);
+      margin: 18px 0 8px;
+    }
+    .step-title:first-of-type { margin-top: 2px; }
+    .step-sub-hint {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--ink-tertiary);
+    }
+
+    textarea, select, input[type="number"] {
+      width: 100%;
+      background: var(--bg-secondary);
+      color: var(--ink-primary);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-sm);
+      padding: 11px 13px;
+      font-family: inherit;
+      font-size: 13.5px;
+      transition: all 0.18s ease;
+    }
+    textarea {
+      min-height: 104px;
+      resize: vertical;
+      line-height: 1.6;
+    }
+    textarea:focus, select:focus, input[type="number"]:focus {
+      outline: none;
+      background: var(--bg-surface);
+      border-color: var(--apple-blue);
+      box-shadow: 0 0 0 3.5px rgba(0, 113, 227, 0.14);
+    }
+
+    .inspirations {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+      margin-top: 9px;
+    }
+    .insp-chip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-hairline);
+      color: var(--ink-secondary);
+      border-radius: var(--radius-sm);
+      padding: 7px 10px;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: left;
+      transition: all 0.15s ease;
+    }
+    .insp-chip:hover {
+      color: var(--apple-blue);
+      border-color: rgba(0, 113, 227, 0.35);
+      background: #f0f7ff;
+      transform: translateY(-1px);
+    }
+    .insp-chip svg { flex-shrink: 0; color: var(--apple-blue); }
+
+    /* Segmented Controls */
+    .seg-group {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+      padding: 4px;
+      background: var(--bg-track);
+      border-radius: 12px;
+    }
+    .seg-btn {
+      background: transparent;
+      border: none;
+      border-radius: 9px;
+      padding: 7px 4px;
+      color: var(--ink-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.18s ease;
+      text-align: center;
+    }
+    .seg-btn:hover { color: var(--ink-primary); }
+    .seg-btn.active {
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      box-shadow: var(--shadow-pill);
+    }
+    .seg-sub {
+      display: block;
+      font-size: 10px;
+      font-weight: 500;
+      color: var(--ink-tertiary);
+      margin-top: 1px;
+    }
+    .seg-btn.active .seg-sub { color: var(--apple-blue); }
+
+    /* iOS Toggle Switch */
+    .voice-card {
+      margin-top: 14px;
+      padding: 13px 14px;
+      border-radius: var(--radius-md);
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-hairline);
+    }
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .switch-meta strong { display: block; font-size: 13px; font-weight: 600; color: var(--ink-primary); }
+    .switch-meta span { display: block; font-size: 11.5px; color: var(--ink-tertiary); }
+
+    .switch {
+      position: relative;
+      width: 44px;
+      height: 26px;
+      flex-shrink: 0;
+    }
+    .switch.sm { width: 36px; height: 20px; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute;
+      inset: 0;
+      cursor: pointer;
+      background: #d2d4d9;
+      border-radius: 999px;
+      transition: 0.22s ease;
+    }
+    .slider::before {
+      content: "";
+      position: absolute;
+      width: 22px;
+      height: 22px;
+      left: 2px;
+      top: 2px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2);
+      transition: 0.22s cubic-bezier(0.34, 1.4, 0.64, 1);
+    }
+    .switch.sm .slider::before { width: 16px; height: 16px; }
+    .switch input:checked + .slider { background: var(--ios-green); }
+    .switch input:checked + .slider::before { transform: translateX(18px); }
+    .switch.sm input:checked + .slider::before { transform: translateX(16px); }
+
+    /* Dev Config Drawer */
+    .dev-box {
+      margin-top: 14px;
+      padding: 12px;
+      border-radius: var(--radius-md);
+      background: #f3f5fa;
+      border: 1px dashed rgba(94, 92, 230, 0.35);
+    }
+    .dev-grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 10px;
+    }
+
+    /* Primary CTA */
+    .cta-row { display: flex; gap: 8px; margin-top: 18px; }
+    .btn-primary {
+      flex: 1;
+      height: 46px;
+      border: none;
+      border-radius: 999px;
+      background: var(--apple-blue);
+      color: #ffffff;
+      font-weight: 600;
+      font-size: 14.5px;
+      letter-spacing: -0.01em;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      box-shadow: 0 6px 18px -4px rgba(0, 113, 227, 0.45);
+      transition: background 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: var(--apple-blue-hover);
+      transform: translateY(-1px);
+      box-shadow: 0 10px 24px -4px rgba(0, 113, 227, 0.52);
+    }
+    .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; box-shadow: none; }
+
+    .btn-cancel {
+      display: none;
+      height: 46px;
+      padding: 0 18px;
+      border-radius: 999px;
+      background: var(--red-bg);
+      border: none;
+      color: var(--red-ink);
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn-cancel.show { display: inline-flex; }
+
+    /* My Creations List */
+    .history-list {
+      max-height: 300px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .history-item {
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--bg-secondary);
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .history-item:hover { background: var(--bg-hover); border-color: var(--border-hairline); }
+    .history-item.active { background: #eff6ff; border-color: rgba(0, 113, 227, 0.35); }
+    .history-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      margin-bottom: 5px;
+    }
+    .history-bottom {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--ink-tertiary);
+    }
+    .status-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-weight: 600;
+    }
+    .status-chip.succeeded { color: var(--green-ink); }
+    .status-chip.running, .status-chip.queued { color: var(--apple-blue); }
+    .status-chip.failed, .status-chip.error, .status-chip.cancelled, .status-chip.interrupted { color: var(--red-ink); }
+    .status-chip.partial { color: var(--amber-ink); }
+    .mini-tag {
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      color: var(--ink-secondary);
+      font-weight: 500;
+    }
+
+    @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(1.25); } }
+
+    /* 4-Step User Progress Bar */
+    .stepper-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .job-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-hairline);
+      color: var(--ink-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+    .stepper-4 {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+    @media (max-width: 640px) {
+      .stepper-4 { grid-template-columns: repeat(2, 1fr); }
+    }
+    .step-card {
+      padding: 11px 12px;
+      border-radius: 12px;
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-hairline);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--ink-tertiary);
+      transition: all 0.2s ease;
+    }
+    .step-num {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      font-size: 12px;
+      font-weight: 700;
+      flex-shrink: 0;
+      color: var(--ink-secondary);
+    }
+    .step-info strong { display: block; font-size: 12.5px; font-weight: 600; }
+    .step-info span { display: block; font-size: 11px; opacity: 0.85; }
+    .step-card.active {
+      border-color: rgba(0, 113, 227, 0.38);
+      background: #eff6ff;
+      color: var(--apple-blue);
+    }
+    .step-card.active .step-num {
+      background: var(--apple-blue);
+      border-color: var(--apple-blue);
+      color: #ffffff;
+      animation: pulse 1.3s infinite;
+    }
+    .step-card.done {
+      border-color: rgba(19, 115, 51, 0.2);
+      background: var(--green-bg);
+      color: var(--green-ink);
+    }
+    .step-card.done .step-num {
+      background: #1e8e3e;
+      border-color: #1e8e3e;
+      color: #ffffff;
+    }
+    .step-card.fail {
+      border-color: rgba(197, 34, 31, 0.25);
+      background: var(--red-bg);
+      color: var(--red-ink);
+    }
+    .step-card.fail .step-num {
+      background: #d93025;
+      border-color: #d93025;
+      color: #ffffff;
+    }
+
+    /* Light Theater Stage */
+    .stage {
+      position: relative;
+      aspect-ratio: 16 / 9;
+      border-radius: 16px;
+      overflow: hidden;
+      background-color: #f7f8fc;
+      background-image: radial-gradient(rgba(15, 23, 42, 0.075) 1px, transparent 1px);
+      background-size: 18px 18px;
+      border: 1px solid var(--border-hairline);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .stage video {
+      width: 100%;
+      height: 100%;
+      display: block;
+      background: #000;
+    }
+    .stage-empty {
+      text-align: center;
+      padding: 30px 32px;
+      max-width: 440px;
+      background: rgba(255, 255, 255, 0.88);
+      backdrop-filter: blur(10px);
+      border: 1px solid var(--border-hairline);
+      border-radius: 18px;
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.06);
+    }
+    .stage-empty-icon {
+      width: 54px;
+      height: 54px;
+      margin: 0 auto 14px;
+      border-radius: 16px;
+      background: var(--blue-bg);
+      display: grid;
+      place-items: center;
+      color: var(--apple-blue);
+    }
+    .stage-empty h3 { margin: 0 0 8px; font-size: 16px; color: var(--ink-primary); font-weight: 700; letter-spacing: -0.02em; }
+    .stage-empty p { margin: 0; font-size: 13px; color: var(--ink-secondary); }
+
+    .stage-loading {
+      text-align: center;
+      padding: 28px 34px;
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border-hairline);
+      border-radius: 18px;
+      box-shadow: 0 14px 36px rgba(15, 23, 42, 0.09);
+    }
+    .stage-ring {
+      width: 44px;
+      height: 44px;
+      margin: 0 auto 14px;
+      border-radius: 50%;
+      border: 3px solid rgba(0, 113, 227, 0.16);
+      border-top-color: var(--apple-blue);
+      animation: spin 0.85s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .stage-loading strong { display: block; font-size: 15px; color: var(--ink-primary); margin-bottom: 5px; }
+    .stage-loading span { font-size: 12.5px; color: var(--ink-secondary); }
+
+    .player-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .pill-strip { display: flex; flex-wrap: wrap; gap: 7px; }
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 13px;
+      border-radius: 999px;
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-hairline);
+      color: var(--ink-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      transition: all 0.15s ease;
+    }
+    .pill-btn:hover { color: var(--ink-primary); background: var(--bg-hover); }
+    .pill-btn.active {
+      color: #ffffff;
+      background: var(--apple-blue);
+      border-color: var(--apple-blue);
+    }
+    .pill-btn.dl:hover { color: var(--apple-blue); border-color: rgba(0, 113, 227, 0.35); background: #eff6ff; }
+
+    /* Tabs */
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      padding: 4px;
+      background: var(--bg-track);
+      border-radius: 12px;
+      margin-bottom: 16px;
+    }
+    .tab-btn {
+      flex: 1;
+      min-width: 110px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: transparent;
+      border: none;
+      color: var(--ink-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .tab-btn:hover { color: var(--ink-primary); }
+    .tab-btn.active {
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      box-shadow: var(--shadow-pill);
+    }
+    .tab-count {
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.07);
+      color: var(--ink-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+    .tab-btn.active .tab-count { background: var(--blue-bg); color: var(--apple-blue); }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+
+    /* Chapter Cards */
+    .scene-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+    }
+    .scene-card {
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-hairline);
+      border-radius: 14px;
+      padding: 14px;
+    }
+    .scene-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .scene-title { font-size: 13.5px; font-weight: 600; color: var(--ink-primary); line-height: 1.4; }
+    .state-badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: var(--blue-bg);
+      color: var(--apple-blue);
+      white-space: nowrap;
+    }
+    .state-badge.done { background: var(--green-bg); color: var(--green-ink); }
+    .state-badge.fail { background: var(--red-bg); color: var(--red-ink); }
+
+    .dev-metrics {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 6px;
+      font-size: 11px;
+      color: var(--ink-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+    .score-chip {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+    }
+    .score-chip.high { color: var(--green-ink); background: var(--green-bg); border-color: transparent; }
+    .score-chip.low { color: var(--red-ink); background: var(--red-bg); border-color: transparent; }
+
+    .kf-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 7px;
+      margin-top: 10px;
+    }
+    .kf-thumb {
+      aspect-ratio: 16 / 9;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--border-hairline);
+      cursor: zoom-in;
+      background: #000;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+    }
+    .kf-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      transition: transform 0.2s ease;
+    }
+    .kf-thumb:hover { border-color: var(--apple-blue); }
+    .kf-thumb:hover img { transform: scale(1.06); }
+
+    /* Narration Timeline */
+    .nar-scene-block {
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-hairline);
+      border-radius: 14px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+    .nar-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 10px;
+      color: var(--ink-primary);
+    }
+    .nar-beat {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      margin-bottom: 8px;
+    }
+    .nar-beat:last-child { margin-bottom: 0; }
+    .nar-text { font-size: 13px; color: var(--ink-primary); margin-bottom: 7px; font-weight: 500; }
+    .nar-timing {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 11.5px;
+      color: var(--ink-tertiary);
+      font-variant-numeric: tabular-nums;
+    }
+    .timing-bar {
+      flex: 1;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--bg-track);
+      overflow: hidden;
+      display: flex;
+    }
+    .timing-run { background: var(--apple-blue); height: 100%; }
+    .timing-wait { background: var(--indigo); height: 100%; opacity: 0.65; }
+
+    /* Code Viewer */
+    .code-shell {
+      border: 1px solid var(--border-hairline);
+      border-radius: 12px;
+      overflow: hidden;
+      background: #fbfbfd;
+    }
+    .code-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 14px;
+      background: var(--bg-secondary);
+      border-bottom: 1px solid var(--border-hairline);
+    }
+    .mac-dots { display: inline-flex; gap: 6px; }
+    .mac-dots span { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+    .mac-dots span:nth-child(1) { background: #ff5f57; }
+    .mac-dots span:nth-child(2) { background: #febc2e; }
+    .mac-dots span:nth-child(3) { background: #28c840; }
+    pre.code-pre {
+      margin: 0;
+      padding: 16px;
+      max-height: 360px;
+      overflow: auto;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.6;
+      color: var(--ink-primary);
+      tab-size: 4;
+    }
+
+    /* Event Log Timeline */
+    .log-stream {
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-hairline);
+      border-radius: 12px;
+      padding: 12px 14px;
+      max-height: 300px;
+      overflow-y: auto;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }
+    .log-row {
+      display: grid;
+      grid-template-columns: 76px 140px 1fr;
+      gap: 8px;
+      padding: 5px 0;
+      border-bottom: 1px solid rgba(15, 23, 42, 0.05);
+      align-items: baseline;
+    }
+    .log-row:last-child { border-bottom: none; }
+    .log-time { color: var(--ink-tertiary); font-variant-numeric: tabular-nums; }
+    .log-ev { color: var(--apple-blue); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .log-ev.ok { color: var(--green-ink); }
+    .log-ev.err { color: var(--red-ink); }
+    .log-msg { color: var(--ink-secondary); word-break: break-word; }
+
+    /* Frosted Lightbox */
+    .lightbox {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: rgba(245, 245, 247, 0.78);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      align-items: center;
+      justify-content: center;
+      padding: 28px;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox-inner { position: relative; max-width: 92vw; max-height: 88vh; }
+    .lightbox-inner img {
+      max-width: 92vw;
+      max-height: 86vh;
+      border-radius: 16px;
+      border: 1px solid var(--border-medium);
+      box-shadow: 0 28px 64px rgba(15, 23, 42, 0.22);
+      display: block;
+    }
+    .lightbox-close {
+      position: absolute;
+      top: -14px;
+      right: -14px;
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 1px solid var(--border-hairline);
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      font-size: 18px;
+    }
+
+    /* Toast */
+    .toast-wrap {
+      position: fixed;
+      right: 22px;
+      bottom: 22px;
+      z-index: 70;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .toast {
+      padding: 10px 16px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.95);
+      backdrop-filter: blur(16px);
+      border: 1px solid var(--border-hairline);
+      color: var(--ink-primary);
+      font-size: 12.5px;
+      font-weight: 600;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+      animation: slideUp 0.2s ease;
+    }
+    .toast.ok { border-color: rgba(19, 115, 51, 0.25); color: var(--green-ink); }
+    .toast.err { border-color: rgba(197, 34, 31, 0.25); color: var(--red-ink); }
+    @keyframes slideUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+          <polygon points="7 4 20 12 7 20 7 4"></polygon>
+        </svg>
+      </div>
+      <div class="brand-name">
+        MathMotion <span class="brand-sub">AI 知识动画工坊</span>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="status-pill" id="service-pill">
+        <span class="status-dot-sm"></span>
+        <span>正在检查服务...</span>
+      </div>
+      <label class="dev-toggle-wrap" title="开启后可查看模型档位、源码、VLM评分与实时调试流">
+        <span>开发者视图</span>
+        <span class="switch sm">
+          <input id="dev-mode-toggle" type="checkbox" />
+          <span class="slider"></span>
+        </span>
+      </label>
+    </div>
+  </header>
+
+  <!-- Developer-only environment strip -->
+  <div class="dev-env-strip dev-only dev-flex" id="health-badges"></div>
+
+  <div class="service-banner" id="docker-warn">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+    <span>动画渲染引擎暂未准备就绪，请确认本地渲染环境（Docker Desktop）已开启。</span>
+  </div>
+
+  <main class="workspace">
+    <!-- Left Creation Sidebar -->
+    <aside>
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+            创作你的教学动画
+          </div>
+        </div>
+
+        <div class="step-title">
+          <span>1. 想讲解什么知识点？</span>
+          <span class="step-sub-hint">支持中 / 英文描述</span>
+        </div>
+        <textarea id="prompt" placeholder="例如：用动画讲解梯度下降为什么能沿着切线方向收敛到最低点..."></textarea>
+
+        <div class="inspirations">
+          <button class="insp-chip" data-prompt="用动画讲解梯度下降在 f(x) = x^2 上的收敛过程，展示切线斜率变化与清晰标签">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            梯度下降怎么收敛
+          </button>
+          <button class="insp-chip" data-prompt="Visualize Scaled Dot-Product Self-Attention (Q, K, V matrices, softmax weights, and output projection)">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+            看懂注意力机制
+          </button>
+          <button class="insp-chip" data-prompt="用旋转矢量和傅里叶级数圆圈演示方波近似过程与吉布斯现象">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><path d="M12 3v9l6 3"/></svg>
+            傅里叶圆圈画方波
+          </button>
+          <button class="insp-chip" data-prompt="Animate QuickSort Lomuto partition on an array with pivot highlight and pointer swaps">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="20" x2="12" y2="10"/><line x1="18" y1="20" x2="18" y2="4"/><line x1="6" y1="20" x2="6" y2="16"/></svg>
+            快速排序动态演示
+          </button>
+        </div>
+
+        <div class="step-title">
+          <span>2. 讲解篇幅</span>
+          <span class="step-sub-hint">自动拆解章节与转场</span>
+        </div>
+        <div class="seg-group" id="scenes-seg">
+          <button type="button" class="seg-btn active" data-val="1">精简<span class="seg-sub">1 个章节</span></button>
+          <button type="button" class="seg-btn" data-val="2">标准<span class="seg-sub">2 个章节</span></button>
+          <button type="button" class="seg-btn" data-val="3">深度<span class="seg-sub">3 个章节</span></button>
+          <button type="button" class="seg-btn" data-val="4">完整<span class="seg-sub">4 个章节</span></button>
+        </div>
+
+        <div class="voice-card">
+          <div class="switch-row">
+            <div class="switch-meta">
+              <strong>AI 旁白解说与字幕</strong>
+              <span>自动录制解说词并与画面节奏对齐</span>
+            </div>
+            <label class="switch">
+              <input id="enable_narration" type="checkbox" checked />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="step-title" style="margin:12px 0 6px;"><span>解说音色</span></div>
+          <select id="tts_voice">
+            <option value="auto" selected>智能匹配语种（中文女声 / 英文女声）</option>
+            <option value="zh-CN-XiaoxiaoNeural">晓晓 · 温柔女声（中文）</option>
+            <option value="zh-CN-YunxiNeural">云希 · 沉稳男声（中文）</option>
+            <option value="en-US-AriaNeural">Aria · 自然女声（English）</option>
+            <option value="en-US-GuyNeural">Guy · 清晰男声（English）</option>
+          </select>
+        </div>
+
+        <!-- Developer-only tuning options -->
+        <div class="dev-box dev-only dev-block">
+          <div class="step-title" style="margin-top:0;">
+            <span>Harness 消融档位 (Dev)</span>
+          </div>
+          <div class="seg-group" id="variant-seg">
+            <button type="button" class="seg-btn" data-val="v0">V0<span class="seg-sub">Raw</span></button>
+            <button type="button" class="seg-btn" data-val="v1">V1<span class="seg-sub">AST</span></button>
+            <button type="button" class="seg-btn" data-val="v2">V2<span class="seg-sub">VLM</span></button>
+            <button type="button" class="seg-btn active" data-val="v3">V3<span class="seg-sub">Memory</span></button>
+          </div>
+          <div class="dev-grid-2">
+            <div>
+              <div class="step-title" style="margin-top:0;"><span>沙箱并发数</span></div>
+              <input id="max_concurrency" type="number" min="1" max="4" value="2" />
+            </div>
+            <div>
+              <div class="step-title" style="margin-top:0;"><span>最大自愈重试</span></div>
+              <input id="max_retries" type="number" min="1" max="5" value="3" />
+            </div>
+          </div>
+        </div>
+
+        <div class="cta-row">
+          <button class="btn-primary" id="submit-btn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+            <span id="submit-text">开始生成动画</span>
+          </button>
+          <button class="btn-cancel" id="cancel-btn">停止</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            我的作品 <span id="jobs-count" style="color:var(--apple-blue);font-weight:600;"></span>
+          </div>
+        </div>
+        <div class="history-list" id="jobs-list">
+          <div style="font-size:12.5px;color:var(--ink-tertiary);padding:8px 0;">还没有生成过视频，选择左侧示例试试看。</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Right Cinema & Details -->
+    <section>
+      <div class="panel">
+        <div class="stepper-header">
+          <div class="panel-title">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+            制作进度
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="job-badge" id="timer-badge" style="display:none;">00:00</span>
+            <span class="job-badge" id="job-status-label">等待开始</span>
+          </div>
+        </div>
+        <div class="stepper-4" id="stepper">
+          <div class="step-card" data-step="plan">
+            <div class="step-num">1</div>
+            <div class="step-info"><strong>构思脚本</strong><span>拆解教学步骤</span></div>
+          </div>
+          <div class="step-card" data-step="tts">
+            <div class="step-num">2</div>
+            <div class="step-info"><strong>录制旁白</strong><span>生成配音与节奏</span></div>
+          </div>
+          <div class="step-card" data-step="render">
+            <div class="step-num">3</div>
+            <div class="step-info"><strong>绘制与优化</strong><span>自动排版防遮挡</span></div>
+          </div>
+          <div class="step-card" data-step="stitch">
+            <div class="step-num">4</div>
+            <div class="step-info"><strong>合成成片</strong><span>混流音画与字幕</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            视频预览
+          </div>
+        </div>
+        <div class="stage" id="video-box">
+          <div class="stage-empty">
+            <div class="stage-empty-icon">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+            </div>
+            <h3>输入一个知识主题，自动生成带解说的动画短片</h3>
+            <p>AI 会为你规划分镜、录制自然语音旁白、自动校对画面排版，并导出高清带字幕视频。</p>
+          </div>
+        </div>
+        <div class="player-bar">
+          <div class="pill-strip" id="video-switcher"></div>
+          <div class="pill-strip" id="download-links"></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="scenes">画面与分镜 <span class="tab-count" id="count-scenes">0</span></button>
+          <button class="tab-btn" data-tab="narration">解说与时间轴 <span class="tab-count" id="count-beats">0</span></button>
+          <button class="tab-btn dev-only dev-inline" data-tab="code">Manim 源码</button>
+          <button class="tab-btn dev-only dev-inline" data-tab="logs">实时日志 <span class="tab-count" id="count-logs">0</span></button>
+        </div>
+
+        <div class="tab-pane active" id="tab-scenes">
+          <div class="scene-grid" id="scene-grid">
+            <div style="font-size:12.5px;color:var(--ink-tertiary);padding:6px 0;">开始生成或点击历史作品后，这里会展示每个章节的画面截图（点击可放大查看）。</div>
+          </div>
+        </div>
+
+        <div class="tab-pane" id="tab-narration">
+          <div id="narration-view" style="font-size:12.5px;color:var(--ink-tertiary);">开启配音后，这里会显示每句旁白的台词内容与对应的动画时长安排。</div>
+        </div>
+
+        <div class="tab-pane" id="tab-code">
+          <div class="code-shell">
+            <div class="code-toolbar">
+              <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+                <div class="mac-dots"><span></span><span></span><span></span></div>
+                <div class="pill-strip" id="code-scene-tabs"></div>
+              </div>
+              <button class="pill-btn" id="copy-code-btn">复制代码</button>
+            </div>
+            <pre class="code-pre" id="code-box">// 切换到开发者视图并选择章节后，可在此查看生成的 Manim 源代码。</pre>
+          </div>
+        </div>
+
+        <div class="tab-pane" id="tab-logs">
+          <div class="log-stream" id="log-box">
+            <div style="color:var(--ink-tertiary);">等待实时事件流...</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="lightbox" id="lightbox">
+    <div class="lightbox-inner">
+      <button class="lightbox-close" id="lightbox-close" aria-label="Close">×</button>
+      <img id="lightbox-img" src="" alt="Keyframe preview" />
+    </div>
+  </div>
+
+  <div class="toast-wrap" id="toast-wrap"></div>
+
+  <script>
+    const servicePill = document.getElementById("service-pill");
+    const devModeToggle = document.getElementById("dev-mode-toggle");
+    const healthBadges = document.getElementById("health-badges");
+    const dockerWarn = document.getElementById("docker-warn");
+    const submitBtn = document.getElementById("submit-btn");
+    const submitText = document.getElementById("submit-text");
+    const cancelBtn = document.getElementById("cancel-btn");
+    const logBox = document.getElementById("log-box");
+    const sceneGrid = document.getElementById("scene-grid");
+    const videoBox = document.getElementById("video-box");
+    const videoSwitcher = document.getElementById("video-switcher");
+    const downloadLinks = document.getElementById("download-links");
+    const jobStatusLabel = document.getElementById("job-status-label");
+    const timerBadge = document.getElementById("timer-badge");
+    const jobsList = document.getElementById("jobs-list");
+    const jobsCount = document.getElementById("jobs-count");
+    const narrationView = document.getElementById("narration-view");
+    const codeBox = document.getElementById("code-box");
+    const codeSceneTabs = document.getElementById("code-scene-tabs");
+    const copyCodeBtn = document.getElementById("copy-code-btn");
+    const lightbox = document.getElementById("lightbox");
+    const lightboxImg = document.getElementById("lightbox-img");
+    const lightboxClose = document.getElementById("lightbox-close");
+    const toastWrap = document.getElementById("toast-wrap");
+
+    const countScenes = document.getElementById("count-scenes");
+    const countBeats = document.getElementById("count-beats");
+    const countLogs = document.getElementById("count-logs");
+
+    let activeEventSource = null;
+    let sceneStateMap = {};
+    let currentJobId = null;
+    let currentSubtitlesUrl = null;
+    let selectedVariant = localStorage.getItem("mh_variant") || "v3";
+    let selectedScenes = Number(localStorage.getItem("mh_num_scenes") || "1");
+    let logCounter = 0;
+    let timerHandle = null;
+    let timerStartMs = 0;
+
+    const STATUS_TEXT = {
+      queued: "排队中",
+      running: "制作中",
+      succeeded: "已完成",
+      partial: "部分完成",
+      failed: "未能完成",
+      error: "出错",
+      cancelled: "已停止",
+      interrupted: "已中断",
+      planned: "待绘制",
+      pending: "准备中",
+    };
+
+    function friendlyStatus(status) {
+      return STATUS_TEXT[status] || status || "处理中";
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function showToast(msg, kind = "ok") {
+      const el = document.createElement("div");
+      el.className = `toast ${kind}`;
+      el.textContent = msg;
+      toastWrap.appendChild(el);
+      setTimeout(() => { el.remove(); }, 2800);
+    }
+
+    // Developer View toggle
+    const savedDev = localStorage.getItem("mh_dev_mode") === "true";
+    devModeToggle.checked = savedDev;
+    document.body.classList.toggle("dev-mode", savedDev);
+    devModeToggle.addEventListener("change", () => {
+      const on = devModeToggle.checked;
+      document.body.classList.toggle("dev-mode", on);
+      localStorage.setItem("mh_dev_mode", String(on));
+      if (!on) {
+        const activeTab = document.querySelector(".tab-btn.active")?.dataset.tab;
+        if (activeTab === "code" || activeTab === "logs") {
+          document.querySelector('.tab-btn[data-tab="scenes"]').click();
+        }
+      }
+      showToast(on ? "已切换至开发者视图" : "已切换至简洁创作视图");
+    });
+
+    function startTimer() {
+      stopTimer();
+      timerStartMs = Date.now();
+      timerBadge.style.display = "inline-flex";
+      timerBadge.textContent = "00:00";
+      timerHandle = setInterval(() => {
+        const sec = Math.floor((Date.now() - timerStartMs) / 1000);
+        const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+        const ss = String(sec % 60).padStart(2, "0");
+        timerBadge.textContent = `${mm}:${ss}`;
+      }, 1000);
+    }
+
+    function stopTimer(finalSeconds = null) {
+      if (timerHandle) { clearInterval(timerHandle); timerHandle = null; }
+      if (finalSeconds !== null && finalSeconds !== undefined) {
+        timerBadge.style.display = "inline-flex";
+        timerBadge.textContent = `${Number(finalSeconds).toFixed(1)}s`;
+      }
+    }
+
+    function updateSubmitState(running) {
+      submitBtn.disabled = running;
+      submitText.textContent = running ? "正在制作动画..." : "开始生成动画";
+      cancelBtn.classList.toggle("show", running);
+    }
+
+    function initSegGroup(groupId, initialVal, onChange) {
+      const group = document.getElementById(groupId);
+      const btns = group.querySelectorAll(".seg-btn");
+      btns.forEach((b) => b.classList.toggle("active", b.dataset.val === String(initialVal)));
+      btns.forEach((b) => {
+        b.addEventListener("click", () => {
+          btns.forEach((x) => x.classList.toggle("active", x === b));
+          onChange(b.dataset.val);
+        });
+      });
+    }
+    initSegGroup("variant-seg", selectedVariant, (v) => {
+      selectedVariant = v;
+      localStorage.setItem("mh_variant", v);
+    });
+    initSegGroup("scenes-seg", selectedScenes, (v) => {
+      selectedScenes = Number(v);
+      localStorage.setItem("mh_num_scenes", String(v));
+    });
+
+    const narToggle = document.getElementById("enable_narration");
+    const voiceSelect = document.getElementById("tts_voice");
+    const savedNar = localStorage.getItem("mh_enable_narration");
+    if (savedNar !== null) narToggle.checked = savedNar === "true";
+    const savedVoice = localStorage.getItem("mh_tts_voice");
+    if (savedVoice) voiceSelect.value = savedVoice;
+    narToggle.addEventListener("change", () => localStorage.setItem("mh_enable_narration", String(narToggle.checked)));
+    voiceSelect.addEventListener("change", () => localStorage.setItem("mh_tts_voice", voiceSelect.value));
+
+    document.querySelectorAll(".insp-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.getElementById("prompt").value = btn.dataset.prompt;
+        showToast("已填入推荐选题，点击「开始生成动画」即可创作");
+      });
+    });
+
+    document.getElementById("prompt").addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !submitBtn.disabled) {
+        submitBtn.click();
+      }
+    });
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tab = btn.dataset.tab;
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
+      });
+    });
+
+    lightbox.addEventListener("click", (e) => {
+      if (e.target === lightbox || e.target === lightboxClose) lightbox.classList.remove("open");
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") lightbox.classList.remove("open");
+    });
+
+    copyCodeBtn.addEventListener("click", async () => {
+      await navigator.clipboard.writeText(codeBox.textContent || "");
+      showToast("已复制源代码");
+    });
+
+    function setStepper(activeStep, doneSteps = [], failed = false) {
+      document.querySelectorAll(".step-card").forEach((el) => {
+        const k = el.dataset.step;
+        el.classList.remove("active", "done", "fail");
+        if (doneSteps.includes(k)) el.classList.add("done");
+        else if (k === activeStep) el.classList.add(failed ? "fail" : "active");
+      });
+    }
+
+    function appendLog(tag, text, kind = "") {
+      if (logCounter === 0) logBox.innerHTML = "";
+      logCounter += 1;
+      countLogs.textContent = String(logCounter);
+      const row = document.createElement("div");
+      row.className = "log-row";
+      const ts = new Date().toLocaleTimeString();
+      row.innerHTML = `<span class="log-time">${ts}</span><span class="log-ev ${kind}">${escapeHtml(tag)}</span><span class="log-msg">${escapeHtml(text)}</span>`;
+      logBox.appendChild(row);
+      logBox.scrollTop = logBox.scrollHeight;
+    }
+
+    async function refreshHealth() {
+      try {
+        const res = await fetch("/api/health");
+        const h = await res.json();
+        const ready = Boolean(h.docker_ok && h.sandbox_image_ok && h.llm_configured);
+        servicePill.className = `status-pill ${ready ? "ok" : "err"}`;
+        servicePill.innerHTML = `<span class="status-dot-sm"></span><span>${ready ? "服务就绪" : "服务待检查"}</span>`;
+
+        dockerWarn.classList.toggle("show", !(h.docker_ok && h.sandbox_image_ok));
+        healthBadges.innerHTML = [
+          `<span class="env-chip ${h.docker_ok ? "ok" : "err"}">Docker ${h.docker_ok ? "Online" : "Offline"}</span>`,
+          `<span class="env-chip ${h.sandbox_image_ok ? "ok" : "warn"}">Sandbox ${h.sandbox_image_ok ? "Ready" : "Missing"}</span>`,
+          `<span class="env-chip ${h.llm_configured ? "ok" : "warn"}">LLM: ${escapeHtml(h.llm_model)}</span>`,
+          `<span class="env-chip ${h.vlm_configured ? "ok" : "warn"}">VLM: ${escapeHtml(h.vlm_model.split("/").pop())}</span>`,
+          `<span class="env-chip ok">Memory M+ ${h.memory.positive_count} · M- ${h.memory.negative_count}</span>`,
+        ].join("");
+      } catch (err) {
+        servicePill.className = "status-pill err";
+        servicePill.innerHTML = `<span class="status-dot-sm"></span><span>连接异常</span>`;
+      }
+    }
+
+    async function refreshJobs() {
+      const res = await fetch("/api/jobs");
+      const data = await res.json();
+      const jobs = data.jobs || [];
+      jobsCount.textContent = jobs.length ? `(${jobs.length})` : "";
+      if (!jobs.length) return;
+      jobsList.innerHTML = "";
+      jobs.forEach((j) => {
+        const div = document.createElement("div");
+        div.className = `history-item ${j.job_id === currentJobId ? "active" : ""}`;
+        div.innerHTML = `
+          <div class="history-title">${escapeHtml(j.prompt)}</div>
+          <div class="history-bottom">
+            <span class="status-chip ${escapeHtml(j.status)}">● ${escapeHtml(friendlyStatus(j.status))}</span>
+            <span style="display:flex;gap:5px;align-items:center;">
+              <span class="mini-tag">${j.num_scenes} 段</span>
+              ${j.subtitles_url ? `<span class="mini-tag" style="color:var(--apple-blue)">有声字幕</span>` : ""}
+              <span class="mini-tag dev-only dev-inline">${escapeHtml(j.variant.toUpperCase())}</span>
+            </span>
+          </div>
+        `;
+        div.addEventListener("click", () => loadExistingJob(j.job_id));
+        jobsList.appendChild(div);
+      });
+    }
+
+    function renderScenes() {
+      const indices = Object.keys(sceneStateMap).map(Number).sort((a, b) => a - b);
+      countScenes.textContent = String(indices.length);
+      if (!indices.length) return;
+      sceneGrid.innerHTML = "";
+      indices.forEach((idx) => {
+        const s = sceneStateMap[idx];
+        const card = document.createElement("div");
+        card.className = "scene-card";
+        const pillCls = s.status === "succeeded" ? "done" : (s.status && !["running", "pending", "queued", "planned"].includes(s.status) ? "fail" : "");
+        const userLabel = s.status === "succeeded" ? "已完成" : (s.status === "running" ? "绘制中" : friendlyStatus(s.status));
+        const score = s.vlm_score;
+        const scoreHtml = score !== null && score !== undefined
+          ? `<span class="score-chip ${score >= 7 ? "high" : "low"}">VLM ${score}/10</span>`
+          : `<span class="score-chip">VLM -</span>`;
+        const kfs = (s.keyframe_urls || []).map(
+          (u) => `<div class="kf-thumb" onclick="openLightbox('${u}')"><img src="${u}" alt="画面预览" /></div>`
+        ).join("");
+        card.innerHTML = `
+          <div class="scene-head">
+            <div class="scene-title">第 ${idx} 段 · ${escapeHtml(s.title || "动画场景")}</div>
+            <span class="state-badge ${pillCls}">${escapeHtml(userLabel)}</span>
+          </div>
+          <div class="dev-metrics dev-only dev-flex">
+            <span>node: ${escapeHtml(s.node || s.status || "-")}</span>
+            <span>attempts: ${s.attempts ?? 0}</span>
+            ${scoreHtml}
+          </div>
+          ${s.last_error ? `<div class="dev-only dev-block" style="color:var(--red-ink);font-size:11.5px;margin-top:8px;">${escapeHtml(s.last_error.slice(0, 140))}</div>` : ""}
+          ${kfs ? `<div class="kf-strip">${kfs}</div>` : `<div style="font-size:11.5px;color:var(--ink-tertiary);margin-top:6px;">画面生成后将在此显示精选预览图</div>`}
+        `;
+        sceneGrid.appendChild(card);
+      });
+    }
+
+    window.openLightbox = function(url) {
+      lightboxImg.src = url;
+      lightbox.classList.add("open");
+    };
+
+    function setStageRendering(title, subtitle) {
+      videoBox.innerHTML = `
+        <div class="stage-loading">
+          <div class="stage-ring"></div>
+          <strong>${escapeHtml(title)}</strong>
+          <span>${escapeHtml(subtitle)}</span>
+        </div>
+      `;
+    }
+
+    function setVideoPlayer(url, label) {
+      const trackHtml = currentSubtitlesUrl
+        ? `<track kind="subtitles" srclang="auto" label="同步字幕" src="${currentSubtitlesUrl}?t=${Date.now()}" default />`
+        : "";
+      videoBox.innerHTML = `<video controls autoplay playsinline crossorigin="anonymous" src="${url}?t=${Date.now()}">${trackHtml}</video>`;
+      document.querySelectorAll("#video-switcher .pill-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.label === label);
+      });
+    }
+
+    function renderVideoSwitcher(jobId, finalUrl, subtitlesUrl, scenes) {
+      currentSubtitlesUrl = subtitlesUrl || null;
+      videoSwitcher.innerHTML = "";
+      downloadLinks.innerHTML = "";
+
+      if (finalUrl) {
+        const btn = document.createElement("button");
+        btn.className = "pill-btn active";
+        btn.dataset.label = "final";
+        btn.textContent = "完整成片";
+        btn.addEventListener("click", () => setVideoPlayer(finalUrl, "final"));
+        videoSwitcher.appendChild(btn);
+        setVideoPlayer(finalUrl, "final");
+
+        const dlMp4 = document.createElement("a");
+        dlMp4.className = "pill-btn dl";
+        dlMp4.href = finalUrl;
+        dlMp4.download = `MathMotion_${jobId}.mp4`;
+        dlMp4.textContent = "下载视频 MP4";
+        downloadLinks.appendChild(dlMp4);
+      }
+
+      if (subtitlesUrl) {
+        const dlVtt = document.createElement("a");
+        dlVtt.className = "pill-btn dl";
+        dlVtt.href = subtitlesUrl;
+        dlVtt.download = `MathMotion_${jobId}.vtt`;
+        dlVtt.textContent = "下载字幕";
+        downloadLinks.appendChild(dlVtt);
+      }
+
+      if ((scenes || []).length > 1) {
+        scenes.forEach((s) => {
+          if (!s.video_url) return;
+          const btn = document.createElement("button");
+          btn.className = "pill-btn";
+          btn.dataset.label = `s_${s.index}`;
+          btn.textContent = `第 ${s.index} 段`;
+          btn.addEventListener("click", () => setVideoPlayer(s.video_url, `s_${s.index}`));
+          videoSwitcher.appendChild(btn);
+        });
+      }
+    }
+
+    async function loadNarrationAndCode(jobId, scenes) {
+      let totalBeats = 0;
+      try {
+        const narRes = await fetch(`/api/jobs/${jobId}/narration`);
+        const narData = await narRes.json();
+        if (narData.scenes && narData.scenes.length) {
+          narrationView.innerHTML = narData.scenes.map((sc) => {
+            const beats = sc.beats || [];
+            totalBeats += beats.length;
+            return `
+              <div class="nar-scene-block">
+                <div class="nar-head">
+                  <span>第 ${sc.scene_index} 段解说词</span>
+                  <span style="color:var(--apple-blue);font-variant-numeric:tabular-nums;">约 ${sc.total_duration_sec} 秒</span>
+                </div>
+                ${beats.map((b) => {
+                  const tot = Math.max(0.1, Number(b.total_sec || 1));
+                  const runPct = Math.round((Number(b.target_run_time) / tot) * 100);
+                  const waitPct = Math.max(0, 100 - runPct);
+                  return `
+                    <div class="nar-beat">
+                      <div class="nar-text">${b.index}. ${escapeHtml(b.text)}</div>
+                      <div class="nar-timing">
+                        <span>旁白 ${b.audio_duration_sec}s</span>
+                        <div class="timing-bar" title="动画演示与停留时间分配">
+                          <div class="timing-run" style="width:${runPct}%"></div>
+                          <div class="timing-wait" style="width:${waitPct}%"></div>
+                        </div>
+                        <span class="dev-only dev-inline" style="color:var(--apple-blue)">run=${b.target_run_time}s · wait=${b.target_wait_time}s</span>
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            `;
+          }).join("");
+        } else {
+          narrationView.innerHTML = `<div style="color:var(--ink-tertiary);">该作品未启用语音解说。</div>`;
+        }
+      } catch (_) {}
+      countBeats.textContent = String(totalBeats);
+
+      codeSceneTabs.innerHTML = "";
+      codeBox.textContent = "// 正在读取源代码...";
+      const list = (scenes && scenes.length) ? scenes : [{ index: 1 }];
+      let loadedFirst = false;
+      list.forEach((s) => {
+        const btn = document.createElement("button");
+        btn.className = "pill-btn";
+        btn.textContent = `scene_${s.index}.py`;
+        btn.addEventListener("click", async () => {
+          document.querySelectorAll("#code-scene-tabs .pill-btn").forEach((b) => b.classList.toggle("active", b === btn));
+          const r = await fetch(`/api/jobs/${jobId}/scenes/${s.index}/code`);
+          if (r.ok) {
+            const d = await r.json();
+            codeBox.textContent = d.code || "";
+          } else {
+            codeBox.textContent = "// 暂无可用源码。";
+          }
+        });
+        codeSceneTabs.appendChild(btn);
+        if (!loadedFirst) { loadedFirst = true; btn.click(); }
+      });
+    }
+
+    async function loadExistingJob(jobId) {
+      if (activeEventSource) { activeEventSource.close(); activeEventSource = null; }
+      currentJobId = jobId;
+      updateSubmitState(false);
+
+      const res = await fetch(`/api/jobs/${jobId}`);
+      const job = await res.json();
+      jobStatusLabel.textContent = friendlyStatus(job.status);
+      stopTimer(job.elapsed_seconds);
+      setStepper("", job.status === "succeeded" ? ["plan", "tts", "render", "stitch"] : []);
+
+      sceneStateMap = {};
+      (job.scenes || []).forEach((s) => {
+        sceneStateMap[s.index] = {
+          title: s.title,
+          status: s.status || "planned",
+          attempts: s.attempts,
+          vlm_score: s.vlm_score,
+          keyframe_urls: s.keyframe_urls || [],
+          last_error: s.last_error || "",
+          finalized: Boolean(s.status),
+        };
+      });
+      renderScenes();
+      if (job.final_video_url) {
+        renderVideoSwitcher(job.job_id, job.final_video_url, job.subtitles_url, job.scenes);
+      }
+      loadNarrationAndCode(job.job_id, job.scenes);
+
+      logCounter = 0;
+      logBox.innerHTML = "";
+      (job.events || []).forEach((ev) => appendLog(ev.type, ev.scene_title || ev.node || ev.status || ""));
+      refreshJobs();
+    }
+
+    function attachSSE(jobId) {
+      if (activeEventSource) activeEventSource.close();
+      const es = new EventSource(`/api/jobs/${jobId}/events`);
+      activeEventSource = es;
+      const doneSteps = new Set();
+
+      es.onmessage = (msg) => {
+        const ev = JSON.parse(msg.data);
+        if (ev.type === "planning_started") {
+          setStepper("plan", []);
+          setStageRendering("正在构思分镜脚本", "AI 正在梳理讲解结构与核心公式...");
+          jobStatusLabel.textContent = "构思脚本中";
+          appendLog("plan", `开始规划 ${ev.num_scenes} 个分镜`);
+        } else if (ev.type === "scenes_planned") {
+          doneSteps.add("plan");
+          setStepper("tts", [...doneSteps]);
+          sceneStateMap = {};
+          (ev.scenes || []).forEach((s) => {
+            sceneStateMap[s.index] = { title: s.title, status: "queued", attempts: 0 };
+          });
+          renderScenes();
+          appendLog("planned", `分镜规划完成（共 ${ev.scenes.length} 镜）`, "ok");
+        } else if (ev.type === "narration_started") {
+          setStepper("tts", [...doneSteps]);
+          setStageRendering("正在录制解说旁白", "合成自然语音并测算画面停留节奏...");
+          jobStatusLabel.textContent = "录制旁白中";
+          appendLog("tts", `分镜 #${ev.scene_index ?? 1} 合成语音 (${ev.voice})`);
+        } else if (ev.type === "narration_ready") {
+          doneSteps.add("tts");
+          setStepper("render", [...doneSteps]);
+          appendLog("tts_ready", `分镜 #${ev.scene_index ?? 1} 旁白就绪（${ev.beats} 句，共 ${ev.total_duration_sec}s）`, "ok");
+        } else if (ev.type === "scene_started") {
+          doneSteps.add("plan");
+          setStepper("render", [...doneSteps]);
+          setStageRendering("正在绘制动画与智能排版", `第 ${ev.scene_index} 段：${ev.scene_title}`);
+          jobStatusLabel.textContent = "绘制与优化中";
+          sceneStateMap[ev.scene_index] = {
+            ...(sceneStateMap[ev.scene_index] || {}),
+            title: ev.scene_title,
+            status: "running",
+          };
+          renderScenes();
+          appendLog(`scene#${ev.scene_index}`, `启动：${ev.scene_title}`);
+        } else if (ev.type === "node_update") {
+          doneSteps.add("plan");
+          setStepper("render", [...doneSteps]);
+          const stageCopy = {
+            generate: "正在编写动画画面与数学图形...",
+            precheck: "正在校验动画语法完整性...",
+            render: "正在渲染动画帧并检查文字防遮挡...",
+            vlm_review: "AI 视觉顾问正在审校画面清晰度...",
+            fix: "发现局部细节可改进，正在自动微调优化...",
+            distill_memory: "正在整理本段动画经验...",
+          }[ev.node] || "正在处理动画画面...";
+          setStageRendering(`正在优化第 ${ev.scene_index} 段画面`, stageCopy);
+
+          const prev = sceneStateMap[ev.scene_index] || {};
+          sceneStateMap[ev.scene_index] = {
+            ...prev,
+            node: ev.node,
+            attempts: ev.attempt ?? prev.attempts,
+            vlm_score: ev.last_vlm_score ?? prev.vlm_score,
+            status: ev.status || "running",
+            last_error: ev.last_error || "",
+          };
+          renderScenes();
+          appendLog(`#${ev.scene_index}:${ev.node}`, `attempt=${ev.attempt ?? "-"} vlm=${ev.last_vlm_score ?? "-"}`);
+        } else if (ev.type === "scene_completed") {
+          sceneStateMap[ev.scene_index] = {
+            ...(sceneStateMap[ev.scene_index] || {}),
+            title: ev.scene_title,
+            status: ev.status,
+            attempts: ev.attempts,
+            vlm_score: ev.vlm_score,
+            last_error: ev.last_error || "",
+            keyframe_urls: (ev.keyframes || []).map((k) => `/api/jobs/${jobId}/scenes/${ev.scene_index}/keyframes/${k}`),
+            finalized: true,
+          };
+          renderScenes();
+          appendLog(`scene#${ev.scene_index}`, `完成：${ev.status} (VLM ${ev.vlm_score ?? "-"})`, ev.status === "succeeded" ? "ok" : "err");
+        } else if (ev.type === "stitching_started") {
+          doneSteps.add("render");
+          setStepper("stitch", [...doneSteps]);
+          setStageRendering("正在合成最终视频", "将动画画面、配音与同步字幕封装为 MP4...");
+          jobStatusLabel.textContent = "合成成片中";
+          appendLog("stitch", `合成 ${ev.count} 段视频与字幕`);
+        } else if (ev.type === "job_completed") {
+          setStepper("", ev.status === "succeeded" ? ["plan", "tts", "render", "stitch"] : [...doneSteps]);
+          stopTimer(ev.elapsed_seconds);
+          jobStatusLabel.textContent = friendlyStatus(ev.status);
+          appendLog("completed", `耗时 ${ev.elapsed_seconds}s · Tokens ${ev.total_prompt_tokens}/${ev.total_completion_tokens}`, "ok");
+          (ev.scenes || []).forEach((s) => { sceneStateMap[s.index] = { ...s, finalized: true }; });
+          renderScenes();
+          renderVideoSwitcher(jobId, ev.final_video_url, ev.subtitles_url, ev.scenes);
+          loadNarrationAndCode(jobId, ev.scenes);
+          updateSubmitState(false);
+          es.close();
+          refreshHealth();
+          refreshJobs();
+          showToast(ev.status === "succeeded" ? "视频制作完成，已为你自动播放" : `任务结束：${friendlyStatus(ev.status)}`, ev.status === "succeeded" ? "ok" : "err");
+        } else if (ev.type === "job_failed" || ev.type === "job_cancelled") {
+          setStepper("stitch", [...doneSteps], true);
+          stopTimer();
+          jobStatusLabel.textContent = ev.type === "job_cancelled" ? "已停止" : "制作中断";
+          appendLog(ev.type, ev.error || "任务已中止", "err");
+          updateSubmitState(false);
+          if (ev.type === "job_failed") es.close();
+          refreshJobs();
+          showToast(ev.type === "job_cancelled" ? "已停止生成" : "生成过程出现异常", "err");
+        }
+      };
+
+      es.onerror = () => { updateSubmitState(false); };
+    }
+
+    cancelBtn.addEventListener("click", async () => {
+      if (!currentJobId) return;
+      cancelBtn.disabled = true;
+      await fetch(`/api/jobs/${currentJobId}/cancel`, { method: "POST" });
+      cancelBtn.disabled = false;
+      showToast("正在停止当前任务...", "err");
+    });
+
+    submitBtn.addEventListener("click", async () => {
+      const prompt = document.getElementById("prompt").value.trim();
+      if (prompt.length < 3) {
+        showToast("请先输入你想讲解的知识主题", "err");
+        return;
+      }
+      updateSubmitState(true);
+      startTimer();
+      logCounter = 0;
+      countLogs.textContent = "0";
+      logBox.innerHTML = "";
+      sceneGrid.innerHTML = `<div style="font-size:12.5px;color:var(--ink-tertiary);">正在准备创作环境...</div>`;
+      videoSwitcher.innerHTML = "";
+      downloadLinks.innerHTML = "";
+      setStageRendering("准备开始制作", "正在启动 AI 教学动画工坊...");
+      setStepper("plan", []);
+
+      const payload = {
+        prompt,
+        variant: selectedVariant,
+        num_scenes: selectedScenes,
+        max_concurrency: Number(document.getElementById("max_concurrency").value),
+        max_retries: Number(document.getElementById("max_retries").value),
+        enable_narration: narToggle.checked,
+        tts_voice: voiceSelect.value,
+      };
+
+      try {
+        const res = await fetch("/api/jobs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        currentJobId = data.job_id;
+        jobStatusLabel.textContent = "准备中";
+        attachSSE(data.job_id);
+        refreshJobs();
+        showToast("已开始制作你的教学动画");
+      } catch (err) {
+        appendLog("error", String(err), "err");
+        updateSubmitState(false);
+        stopTimer();
+        showToast("提交失败，请检查本地服务状态", "err");
+      }
+    });
+
+    refreshHealth();
+    refreshJobs();
+  </script>
+</body>
+</html>
