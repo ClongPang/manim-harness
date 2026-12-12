@@ -144,7 +144,7 @@ from manim import *
 
 class BadMethodsAndLatex(InteractiveScene):
     def construct(self):
-        ax = Axes().to_edge(DOWN)
+        ax = Axes()
         curve = ax.plot_curv(lambda x: x**2)
         eq = MathTex(r"\frac{a}{b")
         self.play(Create(ax), Create(curve), Write(eq))
@@ -153,7 +153,32 @@ class BadMethodsAndLatex(InteractiveScene):
     assert res.passed is False
     codes = {i.code for i in res.issues}
     assert "DEPRECATED_API" in codes
-    assert "UNKNOWN_METHOD" in codes
     assert "LATEX_SYNTAX" in codes
-    method_issue = next(i for i in res.issues if i.code == "UNKNOWN_METHOD")
+    method_issue = next(i for i in res.warnings if i.code == "UNKNOWN_METHOD")
     assert "plot" in method_issue.suggestion
+
+
+def test_unknown_method_is_advisory_and_chained_calls_are_not_guessed() -> None:
+    checker = ManimASTPrechecker()
+    typo = """
+from manim import *
+class Demo(Scene):
+    def construct(self):
+        ax = Axes()
+        ax.plot_curv(lambda x: x**2)
+"""
+    result = checker.check(typo)
+    assert result.passed is True
+    assert result.issues == []
+    assert [warning.code for warning in result.warnings] == ["UNKNOWN_METHOD"]
+
+    chained = """
+from manim import *
+class Demo(Scene):
+    def construct(self):
+        curve = Axes().plot(lambda x: x**2)
+        curve.get_function()
+"""
+    result = checker.check(chained)
+    assert result.passed is True
+    assert result.warnings == []

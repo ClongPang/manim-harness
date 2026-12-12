@@ -9,7 +9,6 @@ import json
 import time
 from functools import lru_cache
 from pathlib import Path
-from typing import Optional
 
 from pydantic import BaseModel, Field
 
@@ -58,6 +57,7 @@ class PrecheckResult(BaseModel):
 
     passed: bool
     issues: list[PrecheckIssue] = Field(default_factory=list)
+    warnings: list[PrecheckIssue] = Field(default_factory=list)
     duration_ms: float = 0.0
     formatted_feedback: str = ""
 
@@ -71,9 +71,7 @@ def _load_symbols(
     exports = frozenset(data.get("exports", []))
     raw_members = data.get("class_members", {})
     class_members = {
-        str(k): frozenset(str(m) for m in v)
-        for k, v in raw_members.items()
-        if isinstance(v, list)
+        str(k): frozenset(str(m) for m in v) for k, v in raw_members.items() if isinstance(v, list)
     }
     return version, exports, class_members
 
@@ -119,9 +117,7 @@ def _collect_local_names(tree: ast.AST) -> set[str]:
         elif isinstance(node, ast.Assign):
             for tgt in node.targets:
                 _extract_target_names(tgt, names)
-        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
-            _extract_target_names(node.target, names)
-        elif isinstance(node, (ast.For, ast.AsyncFor)):
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor)):
             _extract_target_names(node.target, names)
         elif isinstance(node, (ast.With, ast.AsyncWith)):
             for item in node.items:
@@ -156,16 +152,19 @@ def _dotted_name(node: ast.AST) -> str:
 
 def _has_manim_star_import(tree: ast.Module) -> bool:
     for node in tree.body:
-        if isinstance(node, ast.ImportFrom) and node.module == "manim":
-            if any(alias.name == "*" for alias in node.names):
-                return True
+        if (
+            isinstance(node, ast.ImportFrom)
+            and node.module == "manim"
+            and any(alias.name == "*" for alias in node.names)
+        ):
+            return True
     return False
 
 
 class ManimASTPrechecker:
     """Fast static AST checker backed by exported Manim CE symbols."""
 
-    def __init__(self, symbols_path: Optional[Path] = None) -> None:
+    def __init__(self, symbols_path: Path | None = None) -> None:
         path = str((symbols_path or _SYMBOLS_PATH).resolve())
         self.manim_version, self.manim_exports, self.class_members = _load_symbols(path)
         self._builtin_names = frozenset(dir(builtins))
@@ -174,6 +173,7 @@ class ManimASTPrechecker:
         """Run static checks on Python code and return structured feedback."""
         start = time.perf_counter()
         issues: list[PrecheckIssue] = []
+        warnings: list[PrecheckIssue] = []
 
         try:
             tree = ast.parse(code)
@@ -187,30 +187,35 @@ class ManimASTPrechecker:
                     suggestion="Fix the invalid Python syntax before rendering.",
                 )
             )
-            return self._finish(issues, start)
+            return self._finish(issues, warnings, start)
 
         self._check_scene_definition(tree, issues)
         self._check_forbidden_calls(tree, issues)
         self._check_deprecated_apis(tree, issues)
-        self._check_class_member_calls(tree, issues)
+        self._check_class_member_calls(tree, warnings)
         self._check_latex_braces(tree, issues)
         if _has_manim_star_import(tree):
             self._check_unknown_symbols(tree, issues)
 
-        return self._finish(issues, start)
+        return self._finish(issues, warnings, start)
 
-    def _infer_root_class(self, expr: ast.AST) -> Optional[str]:
-        if isinstance(expr, ast.Call):
-            if isinstance(expr.func, ast.Name) and expr.func.id in self.class_members:
-                return expr.func.id
-            if isinstance(expr.func, ast.Attribute) and isinstance(expr.func.value, ast.Call):
-                return self._infer_root_class(expr.func.value)
+    def _infer_root_class(self, expr: ast.AST) -> str | None:
+        if (
+            isinstance(expr, ast.Call)
+            and isinstance(expr.func, ast.Name)
+            and expr.func.id in self.class_members
+        ):
+            return expr.func.id
         return None
 
-    def _check_class_member_calls(self, tree: ast.Module, issues: list[PrecheckIssue]) -> None:
+    def _check_class_member_calls(self, tree: ast.Module, warnings: list[PrecheckIssue]) -> None:
         var_types: dict[str, str] = {}
         for node in ast.walk(tree):
-            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            if (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+            ):
                 inferred = self._infer_root_class(node.value)
                 if inferred:
                     var_types[node.targets[0].id] = inferred
@@ -236,7 +241,7 @@ class ManimASTPrechecker:
                         if matches
                         else f"Check `{cls_name}` methods in Manim CE {self.manim_version}."
                     )
-                    issues.append(
+                    warnings.append(
                         PrecheckIssue(
                             code="UNKNOWN_METHOD",
                             line=node.lineno,
@@ -282,12 +287,10 @@ class ManimASTPrechecker:
     def _check_scene_definition(self, tree: ast.Module, issues: list[PrecheckIssue]) -> None:
         scene_classes: list[ast.ClassDef] = []
         for node in tree.body:
-            if isinstance(node, ast.ClassDef):
-                if any(
-                    _base_name(base).endswith("Scene")
-                    for base in node.bases
-                ):
-                    scene_classes.append(node)
+            if isinstance(node, ast.ClassDef) and any(
+                _base_name(base).endswith("Scene") for base in node.bases
+            ):
+                scene_classes.append(node)
 
         if not scene_classes:
             issues.append(
@@ -426,10 +429,18 @@ class ManimASTPrechecker:
                         )
                     )
 
-    def _finish(self, issues: list[PrecheckIssue], start: float) -> PrecheckResult:
+    def _finish(
+        self, issues: list[PrecheckIssue], warnings: list[PrecheckIssue], start: float
+    ) -> PrecheckResult:
         duration_ms = round((time.perf_counter() - start) * 1000.0, 3)
         if not issues:
-            return PrecheckResult(passed=True, issues=[], duration_ms=duration_ms, formatted_feedback="")
+            return PrecheckResult(
+                passed=True,
+                issues=[],
+                warnings=warnings,
+                duration_ms=duration_ms,
+                formatted_feedback="",
+            )
 
         lines = [f"AST static precheck found {len(issues)} issue(s) before Docker rendering:"]
         for issue in issues:
@@ -439,6 +450,7 @@ class ManimASTPrechecker:
         return PrecheckResult(
             passed=False,
             issues=issues,
+            warnings=warnings,
             duration_ms=duration_ms,
             formatted_feedback="\n".join(lines),
         )

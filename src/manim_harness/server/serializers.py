@@ -15,6 +15,8 @@ def resolve_subtitles_file(rec: JobRecord) -> Path | None:
     candidates: list[Path] = []
     if rec.result and rec.result.subtitles_path:
         candidates.append(Path(rec.result.subtitles_path))
+    elif rec.subtitles_path:
+        candidates.append(Path(rec.subtitles_path))
     candidates.append(rec.output_dir / "subtitles.vtt")
     candidates.append(rec.output_dir / "scene_1" / "subtitles.vtt")
     return next((p for p in candidates if p.is_file()), None)
@@ -26,8 +28,7 @@ def serialize_scene(job_id: str, scene: SceneRunResult) -> dict[str, Any]:
         **scene.model_dump(),
         "video_url": f"/api/jobs/{job_id}/scenes/{scene.index}/video" if scene.video_path else None,
         "keyframe_urls": [
-            f"/api/jobs/{job_id}/scenes/{scene.index}/keyframes/{kf}"
-            for kf in scene.keyframes
+            f"/api/jobs/{job_id}/scenes/{scene.index}/keyframes/{kf}" for kf in scene.keyframes
         ],
     }
 
@@ -84,7 +85,7 @@ def serialize_job(rec: JobRecord) -> dict[str, Any]:
             "elapsed_seconds": rec.result.elapsed_seconds if rec.result else None,
             "total_prompt_tokens": rec.result.total_prompt_tokens if rec.result else 0,
             "total_completion_tokens": rec.result.total_completion_tokens if rec.result else 0,
-            "events": list(rec.events[-100:]),
+            "events": [payload for _, payload in list(rec.events)[-100:]],
         }
 
 
@@ -98,7 +99,7 @@ def serialize_job_list_item(rec: JobRecord) -> dict[str, Any]:
         "status": rec.status,
         "created_at": rec.created_at,
         "final_video_url": f"/api/jobs/{rec.job_id}/video"
-        if rec.result and rec.result.final_video_path
+        if (rec.result and rec.result.final_video_path) or rec.final_video_path
         else None,
         "subtitles_url": f"/api/jobs/{rec.job_id}/subtitles.vtt"
         if resolve_subtitles_file(rec)

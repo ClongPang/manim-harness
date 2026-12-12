@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -43,9 +44,13 @@ class JobRecord:
     output_dir: Path
     status: str = "queued"
     created_at: float = field(default_factory=time.time)
-    events: list[dict[str, Any]] = field(default_factory=list)
+    events: deque[tuple[int, dict[str, Any]]] = field(default_factory=lambda: deque(maxlen=200))
+    evicted_through_id: int = 0
+    last_event_id: int = 0
     planned_scenes: list[dict[str, Any]] = field(default_factory=list)
     result: MultiSceneResult | None = None
+    final_video_path: str | None = None
+    subtitles_path: str | None = None
     error: str = ""
     cond: threading.Condition = field(default_factory=threading.Condition)
     cancelled: threading.Event = field(default_factory=threading.Event)

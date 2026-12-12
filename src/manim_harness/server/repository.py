@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from collections import deque
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -101,87 +103,44 @@ class JobRepository:
                 params,
             )
 
-    def append_event(self, job_id: str, payload: dict[str, Any]) -> None:
+    def append_event(self, job_id: str, payload: dict[str, Any]) -> int:
         """Append a single SSE event payload for a job."""
         ts = float(payload.get("ts", round(time.time(), 3)))
         ev_type = str(payload.get("type", "event"))
         payload_json = json.dumps(payload, ensure_ascii=False)
         with self._connect() as conn:
-            conn.execute(
+            cursor = conn.execute(
                 """
                 INSERT INTO job_events (job_id, ts, event_type, payload_json)
                 VALUES (?, ?, ?, ?)
                 """,
                 (job_id, ts, ev_type, payload_json),
             )
+            return int(cursor.lastrowid)
 
-    def load_all(self) -> list[JobRecord]:
-        """Load persisted jobs and events, marking stale active jobs as interrupted."""
-        loaded: list[JobRecord] = []
-        seen_ids: set[str] = set()
+    def mark_stale_interrupted(self) -> int:
+        """Mark jobs left active by a previous process as interrupted."""
         with self._connect() as conn:
-            rows = conn.execute("SELECT * FROM jobs ORDER BY created_at ASC").fetchall()
-            interrupted_ids: list[str] = []
-            for row in rows:
-                jid = str(row["job_id"])
-                seen_ids.add(jid)
-                raw_status = str(row["status"])
-                if raw_status in {"queued", "running"}:
-                    raw_status = "interrupted"
-                    interrupted_ids.append(jid)
-                raw_res = row["result_json"]
-                parsed_result = (
-                    MultiSceneResult.model_validate_json(raw_res)
-                    if isinstance(raw_res, str) and raw_res.strip()
-                    else None
-                )
-                try:
-                    planned = json.loads(row["planned_scenes_json"] or "[]")
-                except json.JSONDecodeError:
-                    planned = []
-                ev_rows = conn.execute(
-                    "SELECT payload_json FROM job_events WHERE job_id = ? ORDER BY id ASC",
-                    (jid,),
-                ).fetchall()
-                events: list[dict[str, Any]] = []
-                for er in ev_rows:
-                    try:
-                        events.append(json.loads(er["payload_json"]))
-                    except json.JSONDecodeError:
-                        continue
-                loaded.append(
-                    JobRecord(
-                        job_id=jid,
-                        prompt=str(row["prompt"]),
-                        variant=str(row["variant"]),
-                        num_scenes=int(row["num_scenes"]),
-                        max_concurrency=int(row["max_concurrency"]),
-                        max_retries=int(row["max_retries"]),
-                        model=str(row["model"]),
-                        output_dir=Path(str(row["output_dir"])),
-                        status=raw_status,
-                        created_at=float(row["created_at"]),
-                        planned_scenes=list(planned),
-                        result=parsed_result,
-                        events=events,
-                        error=str(row["error"] or ""),
-                    )
-                )
-            if interrupted_ids:
-                placeholders = ",".join("?" for _ in interrupted_ids)
-                conn.execute(
-                    f"UPDATE jobs SET status = 'interrupted', updated_at = ? "
-                    f"WHERE job_id IN ({placeholders})",
-                    [round(time.time(), 3), *interrupted_ids],
-                )
+            cursor = conn.execute(
+                "UPDATE jobs SET status = 'interrupted', updated_at = ? "
+                "WHERE status IN ('queued', 'running')",
+                (round(time.time(), 3),),
+            )
+            return cursor.rowcount
 
-        # One-way legacy import for pre-SQLite job_meta.json directories
+    def import_legacy_meta(self) -> int:
+        """Import pre-SQLite job metadata without loading it into memory."""
+        imported = 0
         if self.output_base.exists():
             for meta_path in self.output_base.glob("job_*/job_meta.json"):
                 try:
                     data = json.loads(meta_path.read_text(encoding="utf-8"))
                     jid = str(data["job_id"])
-                    if jid in seen_ids:
+                    with self._connect() as conn:
+                        exists = conn.execute(
+                            "SELECT 1 FROM jobs WHERE job_id = ?", (jid,)
+                        ).fetchone()
+                    if exists:
                         continue
                     raw_status = str(data.get("status", "unknown"))
                     if raw_status in {"queued", "running"}:
@@ -208,9 +167,103 @@ class JobRepository:
                         error=str(data.get("error", "") or ""),
                     )
                     self.save_job(rec)
-                    loaded.append(rec)
+                    imported += 1
                 except Exception:  # noqa: BLE001, S112
                     continue
+        return imported
 
-        loaded.sort(key=lambda r: r.created_at)
-        return loaded
+    def list_recent(self, limit: int = 20) -> list[JobRecord]:
+        """Read recent job summaries without loading results or events."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT job_id, prompt, variant, num_scenes, max_concurrency,
+                          max_retries, model, output_dir, status, created_at,
+                          json_extract(result_json, '$.final_video_path') AS final_video_path,
+                          json_extract(result_json, '$.subtitles_path') AS subtitles_path
+                   FROM jobs ORDER BY created_at DESC, job_id DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        return [
+            JobRecord(
+                job_id=str(row["job_id"]),
+                prompt=str(row["prompt"]),
+                variant=str(row["variant"]),
+                num_scenes=int(row["num_scenes"]),
+                max_concurrency=int(row["max_concurrency"]),
+                max_retries=int(row["max_retries"]),
+                model=str(row["model"]),
+                output_dir=Path(str(row["output_dir"])),
+                status=str(row["status"]),
+                created_at=float(row["created_at"]),
+                final_video_path=row["final_video_path"],
+                subtitles_path=row["subtitles_path"],
+            )
+            for row in rows
+        ]
+
+    def get_job(self, job_id: str, recent_events_limit: int = 100) -> JobRecord | None:
+        """Load one job and only its latest events."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+            if row is None:
+                return None
+            event_rows = conn.execute(
+                "SELECT id, payload_json FROM job_events WHERE job_id = ? ORDER BY id DESC LIMIT ?",
+                (job_id, recent_events_limit),
+            ).fetchall()
+        raw_result = row["result_json"]
+        result = (
+            MultiSceneResult.model_validate_json(raw_result)
+            if isinstance(raw_result, str) and raw_result.strip()
+            else None
+        )
+        try:
+            planned = json.loads(row["planned_scenes_json"] or "[]")
+        except json.JSONDecodeError:
+            planned = []
+        rec = JobRecord(
+            job_id=job_id,
+            prompt=str(row["prompt"]),
+            variant=str(row["variant"]),
+            num_scenes=int(row["num_scenes"]),
+            max_concurrency=int(row["max_concurrency"]),
+            max_retries=int(row["max_retries"]),
+            model=str(row["model"]),
+            output_dir=Path(str(row["output_dir"])),
+            status=str(row["status"]),
+            created_at=float(row["created_at"]),
+            events=deque(maxlen=max(1, recent_events_limit)),
+            planned_scenes=list(planned),
+            result=result,
+            error=str(row["error"] or ""),
+        )
+        for event_row in reversed(event_rows):
+            try:
+                event_id = int(event_row["id"])
+                rec.events.append((event_id, json.loads(event_row["payload_json"])))
+                rec.last_event_id = event_id
+            except json.JSONDecodeError:
+                continue
+        return rec
+
+    def iter_events(
+        self, job_id: str, after_id: int = 0, batch_size: int = 200
+    ) -> Iterator[tuple[int, dict[str, Any]]]:
+        """Yield complete persisted event history in bounded batches."""
+        while True:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT id, payload_json FROM job_events "
+                    "WHERE job_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
+                    (job_id, after_id, batch_size),
+                ).fetchall()
+            if not rows:
+                return
+            for row in rows:
+                after_id = int(row["id"])
+                try:
+                    yield after_id, json.loads(row["payload_json"])
+                except json.JSONDecodeError:
+                    continue
+            if len(rows) < batch_size:
+                return

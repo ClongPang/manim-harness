@@ -1790,7 +1790,7 @@
           jobStatusLabel.textContent = ev.type === "job_cancelled" ? "已停止" : "制作中断";
           appendLog(ev.type, ev.error || "任务已中止", "err");
           updateSubmitState(false);
-          if (ev.type === "job_failed") es.close();
+          if (ev.type === "job_failed" || (ev.type === "job_cancelled" && ev.status === "cancelled")) es.close();
           refreshJobs();
           showToast(ev.type === "job_cancelled" ? "已停止生成" : "生成过程出现异常", "err");
         }

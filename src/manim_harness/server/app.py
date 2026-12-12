@@ -7,14 +7,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 
 from manim_harness.agent.graph import LiteLLMClient, LLMClient
 from manim_harness.config import load_settings
 from manim_harness.memory.episodic_memory import DualChannelMemoryBank, LiteLLMEmbedder
 from manim_harness.sandbox.docker_runner import DockerSandboxRunner, SandboxConfig
-from manim_harness.server.manager import JobManager
+from manim_harness.server.manager import JobManager, QueueFullError
 from manim_harness.server.models import CreateJobRequest, JobRecord
 from manim_harness.server.serializers import (
     resolve_subtitles_file,
@@ -28,7 +28,7 @@ _FAVICON_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
     '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
     '<stop offset="0%" stop-color="#0071e3"/><stop offset="100%" stop-color="#5e5ce6"/>'
-    '</linearGradient></defs>'
+    "</linearGradient></defs>"
     '<rect width="64" height="64" rx="16" fill="url(#g)"/>'
     '<polygon points="24,18 48,32 24,46" fill="#ffffff"/>'
     "</svg>"
@@ -46,6 +46,9 @@ def create_app(
     concat_fn: Callable[[list[Path], Path], Path | None] | None = None,
     default_model: str | None = None,
     max_active_jobs: int = 2,
+    max_cached_jobs: int = 64,
+    max_queued_jobs: int = 32,
+    max_memory_events: int = 200,
 ) -> FastAPI:
     """Create and configure the FastAPI studio application."""
     settings = load_settings()
@@ -93,7 +96,13 @@ def create_app(
         )
     )
     resolved_model = default_model or settings.llm_model
-    manager = JobManager(output_base=output_base, max_active_jobs=max_active_jobs)
+    manager = JobManager(
+        output_base=output_base,
+        max_active_jobs=max_active_jobs,
+        max_cached_jobs=max_cached_jobs,
+        max_queued_jobs=max_queued_jobs,
+        max_memory_events=max_memory_events,
+    )
 
     app = FastAPI(
         title="manim-harness Studio",
@@ -143,23 +152,26 @@ def create_app(
 
     @app.post("/api/jobs", status_code=202)
     def create_job(req: CreateJobRequest) -> dict[str, Any]:
-        rec = manager.submit(
-            req=req,
-            runner=resolved_runner,
-            llm_client=resolved_llm,
-            vlm_reviewer=resolved_vlm,
-            memory_bank=resolved_memory,
-            model=req.model or resolved_model,
-            memory_top_k_pos=settings.memory_top_k_pos,
-            memory_top_k_neg=settings.memory_top_k_neg,
-            memory_min_relevance=settings.memory_min_relevance,
-            pipeline_fn=pipeline_fn,
-            concat_fn=concat_fn,
-            retry_policy=settings.build_stage_retry_policy(
-                max_retries_override=req.max_retries
-            ),
-            narration_sync_config=settings.build_narration_sync_config(),
-        )
+        try:
+            rec = manager.submit(
+                req=req,
+                runner=resolved_runner,
+                llm_client=resolved_llm,
+                vlm_reviewer=resolved_vlm,
+                memory_bank=resolved_memory,
+                model=req.model or resolved_model,
+                memory_top_k_pos=settings.memory_top_k_pos,
+                memory_top_k_neg=settings.memory_top_k_neg,
+                memory_min_relevance=settings.memory_min_relevance,
+                pipeline_fn=pipeline_fn,
+                concat_fn=concat_fn,
+                retry_policy=settings.build_stage_retry_policy(
+                    max_retries_override=req.max_retries
+                ),
+                narration_sync_config=settings.build_narration_sync_config(),
+            )
+        except QueueFullError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
         return {"job_id": rec.job_id, "status": rec.status}
 
     @app.post("/api/jobs/{job_id}/cancel")
@@ -182,23 +194,26 @@ def create_app(
             max_retries=orig.max_retries,
             model=orig.model or resolved_model,
         )
-        rec = manager.submit(
-            req=retry_req,
-            runner=resolved_runner,
-            llm_client=resolved_llm,
-            vlm_reviewer=resolved_vlm,
-            memory_bank=resolved_memory,
-            model=retry_req.model or resolved_model,
-            memory_top_k_pos=settings.memory_top_k_pos,
-            memory_top_k_neg=settings.memory_top_k_neg,
-            memory_min_relevance=settings.memory_min_relevance,
-            pipeline_fn=pipeline_fn,
-            concat_fn=concat_fn,
-            retry_policy=settings.build_stage_retry_policy(
-                max_retries_override=retry_req.max_retries
-            ),
-            narration_sync_config=settings.build_narration_sync_config(),
-        )
+        try:
+            rec = manager.submit(
+                req=retry_req,
+                runner=resolved_runner,
+                llm_client=resolved_llm,
+                vlm_reviewer=resolved_vlm,
+                memory_bank=resolved_memory,
+                model=retry_req.model or resolved_model,
+                memory_top_k_pos=settings.memory_top_k_pos,
+                memory_top_k_neg=settings.memory_top_k_neg,
+                memory_min_relevance=settings.memory_min_relevance,
+                pipeline_fn=pipeline_fn,
+                concat_fn=concat_fn,
+                retry_policy=settings.build_stage_retry_policy(
+                    max_retries_override=retry_req.max_retries
+                ),
+                narration_sync_config=settings.build_narration_sync_config(),
+            )
+        except QueueFullError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
         return {
             "job_id": rec.job_id,
             "retried_from": job_id,
@@ -209,7 +224,7 @@ def create_app(
         }
 
     @app.get("/api/jobs")
-    def list_jobs(limit: int = 20) -> dict[str, Any]:
+    def list_jobs(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
         return {"jobs": [serialize_job_list_item(j) for j in manager.list_jobs(limit=limit)]}
 
     @app.get("/api/jobs/{job_id}")
