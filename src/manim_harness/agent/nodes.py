@@ -16,6 +16,11 @@ from manim_harness.agent.prompts import (
 )
 from manim_harness.agent.retry_policy import RetryStage, StageRetryPolicy
 from manim_harness.agent.state import HarnessState
+from manim_harness.audio.timeline import (
+    NarrationSyncConfig,
+    detect_timeline_overflows,
+    parse_deduplicated_entries,
+)
 from manim_harness.audio.tts import probe_media_duration
 from manim_harness.memory.episodic_memory import (
     DualChannelMemoryBank,
@@ -40,6 +45,7 @@ class GraphRuntimeConfig:
     freeze_memory: bool = False
     cancel_event: threading.Event | None = None
     retry_policy: StageRetryPolicy | None = None
+    narration_sync_config: NarrationSyncConfig | None = None
 
 
 def _backup_best_video(video_path: Path, output_dir: Path) -> str | None:
@@ -140,6 +146,9 @@ class HarnessNodeSet:
         nar_ctx = state.get("narration_context", "").strip()
         if nar_ctx:
             user_content = f"{user_content}\n\n{nar_ctx}"
+        style_ctx = state.get("style_context", "").strip()
+        if style_ctx:
+            user_content = f"{user_content}\n\n{style_ctx}"
 
         messages = [
             {"role": "system", "content": WRITER_SYSTEM_PROMPT},
@@ -215,6 +224,8 @@ class HarnessNodeSet:
             if self.config.cancel_event is not None
             else {}
         )
+        if state.get("narration_beats_payload") is not None:
+            run_kwargs["narration_beats"] = state["narration_beats_payload"]
         result = self.runner.run(
             state["current_code"],
             output_dir=output_dir,
@@ -244,6 +255,7 @@ class HarnessNodeSet:
                 "status": status,
                 "last_error": result.error_summary,
                 "video_path": None,
+                "timeline_manifest": None,
                 "layout_passed": False if probe_on else None,
                 "history": history,
                 "stage_failures": failures,
@@ -251,6 +263,29 @@ class HarnessNodeSet:
                     reason if not can_retry else state.get("budget_exhausted_reason", "")
                 ),
             }
+
+        raw_manifest = getattr(result, "timeline_manifest", None)
+        payload = state.get("narration_beats_payload") or {}
+        expected_ids: set[int] = set()
+        for k in (payload.get("beats") or {}):
+            try:
+                expected_ids.add(int(k))
+            except (TypeError, ValueError):
+                continue
+        recorded_ids: set[int] = set()
+        if isinstance(raw_manifest, dict):
+            for item in raw_manifest.get("entries", []):
+                if isinstance(item, dict) and "beat_id" in item:
+                    try:
+                        recorded_ids.add(int(item["beat_id"]))
+                    except (TypeError, ValueError):
+                        continue
+        sync_cfg = self.config.narration_sync_config or NarrationSyncConfig()
+        use_beat_timeline = sync_cfg.sync_mode == "beat_timeline"
+        has_complete_timeline = (
+            use_beat_timeline and bool(expected_ids) and expected_ids.issubset(recorded_ids)
+        )
+        manifest_for_state = raw_manifest if has_complete_timeline else None
 
         best_updates: dict[str, Any] = {}
         if result.video_path is not None and (
@@ -261,6 +296,7 @@ class HarnessNodeSet:
                 best_updates = {
                     "best_code": state["current_code"],
                     "best_video_path": backup,
+                    "best_timeline_manifest": manifest_for_state,
                 }
 
         probe = result.layout_probe
@@ -288,6 +324,7 @@ class HarnessNodeSet:
                 "layout_probe_catches": catches,
                 "last_error": probe.formatted_feedback,
                 "video_path": str(result.video_path) if result.video_path else None,
+                "timeline_manifest": manifest_for_state,
                 "history": history,
                 "stage_failures": failures,
                 "budget_exhausted_reason": (
@@ -297,9 +334,46 @@ class HarnessNodeSet:
             }
 
         layout_status: bool | None = True if probe_on else None
+        if has_complete_timeline and sync_cfg.overflow_policy == "retry" and isinstance(raw_manifest, dict):
+            entries = parse_deduplicated_entries(raw_manifest)
+            overflow_msgs = detect_timeline_overflows(entries, config=sync_cfg)
+            if overflow_msgs:
+                failures, can_retry, _ = self._record_stage_failure(state, "duration", attempt)
+                if can_retry:
+                    mismatch_msg = (
+                        "Audio-video beat overflow detected:\n"
+                        + "\n".join(f"- {m}" for m in overflow_msgs)
+                        + "\nShorten animations inside those `with self.narration_beat(i):` blocks."
+                    )
+                    history.append(
+                        {
+                            "attempt": attempt,
+                            "stage": "render",
+                            "success": False,
+                            "layout_passed": layout_status,
+                            "exit_code": result.exit_code,
+                            "timed_out": False,
+                            "duration_seconds": result.duration_seconds,
+                            "error_summary": mismatch_msg,
+                            "video_path": str(result.video_path) if result.video_path else None,
+                        }
+                    )
+                    return {
+                        "attempt": attempt,
+                        "status": "duration_mismatch",
+                        "layout_passed": layout_status,
+                        "last_error": mismatch_msg,
+                        "video_path": str(result.video_path) if result.video_path else None,
+                        "timeline_manifest": manifest_for_state,
+                        "history": history,
+                        "stage_failures": failures,
+                        **best_updates,
+                    }
+
         target_dur = state.get("target_duration_sec")
         if (
-            target_dur is not None
+            not has_complete_timeline
+            and target_dur is not None
             and target_dur > 0
             and result.video_path is not None
         ):
@@ -358,6 +432,7 @@ class HarnessNodeSet:
             "layout_passed": layout_status,
             "last_error": "",
             "video_path": str(result.video_path) if result.video_path else None,
+            "timeline_manifest": manifest_for_state,
             "history": history,
             **best_updates,
         }
@@ -400,6 +475,7 @@ class HarnessNodeSet:
                         "best_code": state["current_code"],
                         "best_video_path": backup,
                         "best_vlm_score": vlm_res.score,
+                        "best_timeline_manifest": state.get("timeline_manifest"),
                     }
 
         if vlm_res.passed:
@@ -447,6 +523,9 @@ class HarnessNodeSet:
         nar_ctx = state.get("narration_context", "").strip()
         if nar_ctx:
             user_msg = f"{user_msg}\n\n{nar_ctx}"
+        style_ctx = state.get("style_context", "").strip()
+        if style_ctx:
+            user_msg = f"{user_msg}\n\n{style_ctx}"
         prior_failures = [
             h for h in state.get("history", [])[:-1] if h.get("success") is False
         ][-2:]

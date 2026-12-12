@@ -1,5 +1,7 @@
 """Application settings loaded from environment variables or .env file."""
 
+from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -58,6 +60,27 @@ class Settings(BaseSettings):
     layout_max_retries: int | None = None
     vlm_max_retries: int | None = None
     max_total_tokens: int | None = None
+
+    # Audio narration timeline synchronization
+    narration_sync_mode: Literal["beat_timeline", "total_duration_fallback"] = "beat_timeline"
+    narration_lead_in_sec: float = 0.10
+    narration_tail_pad_sec: float = 0.35
+    narration_overflow_policy: Literal["extend_silence", "warn", "retry"] = "extend_silence"
+    narration_max_overflow_sec: float = 4.0
+    narration_max_overflow_ratio: float = 1.8
+
+    def build_narration_sync_config(self):
+        """Construct a NarrationSyncConfig from configured settings."""
+        from manim_harness.audio.timeline import NarrationSyncConfig
+
+        return NarrationSyncConfig(
+            sync_mode=self.narration_sync_mode,
+            lead_in_sec=self.narration_lead_in_sec,
+            tail_pad_sec=self.narration_tail_pad_sec,
+            overflow_policy=self.narration_overflow_policy,
+            max_overflow_sec=self.narration_max_overflow_sec,
+            max_overflow_ratio=self.narration_max_overflow_ratio,
+        )
 
     def build_model_gateway(self):
         """Construct a shared ModelGateway from configured L1 transport settings."""

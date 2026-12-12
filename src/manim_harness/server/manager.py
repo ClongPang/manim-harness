@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from manim_harness.agent.graph import LLMClient, StageRetryPolicy
+from manim_harness.audio.timeline import NarrationSyncConfig
 from manim_harness.memory.episodic_memory import DualChannelMemoryBank
 from manim_harness.pipeline.multi_scene import run_multi_scene
 from manim_harness.sandbox.docker_runner import DockerSandboxRunner
@@ -125,6 +126,7 @@ class JobManager:
         pipeline_fn: Callable[..., dict[str, Any]] | None = None,
         concat_fn: Callable[[list[Path], Path], Path | None] | None = None,
         retry_policy: StageRetryPolicy | None = None,
+        narration_sync_config: NarrationSyncConfig | None = None,
     ) -> JobRecord:
         """Enqueue a new background multi-scene job and start its worker thread."""
         job_id = uuid.uuid4().hex[:10]
@@ -190,6 +192,7 @@ class JobManager:
                         tts_voice=req.tts_voice,
                         cancel_event=rec.cancelled,
                         retry_policy=retry_policy,
+                        narration_sync_config=narration_sync_config,
                     )
                     completed_ev = build_completed_event(job_id, job_dir, res)
                     with rec.cond:

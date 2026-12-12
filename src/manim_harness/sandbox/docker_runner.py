@@ -19,7 +19,6 @@ from pydantic import BaseModel, Field
 from manim_harness.verify.layout_probe import (
     LayoutProbeResult,
     analyze_frame_snapshots,
-    build_probe_wrapper_source,
 )
 
 _SCENE_BASE_NAMES = {"Scene", "ThreeDScene", "MovingCameraScene", "ZoomedScene", "VectorScene"}
@@ -53,6 +52,7 @@ class SandboxResult(BaseModel):
     duration_seconds: float = 0.0
     command: list[str] = Field(default_factory=list)
     layout_probe: Optional[LayoutProbeResult] = None
+    timeline_manifest: dict | None = None
 
 
 def _base_name(node: ast.expr) -> str:
@@ -334,6 +334,7 @@ class DockerSandboxRunner:
         scene_name: Optional[str] = None,
         enable_layout_probe: Optional[bool] = None,
         cancel_event: Optional[threading.Event] = None,
+        narration_beats: dict | None = None,
     ) -> SandboxResult:
         """Write code to an isolated temp directory and execute it in Docker."""
         resolved_scene = scene_name or extract_scene_name(code)
@@ -360,10 +361,24 @@ class DockerSandboxRunner:
             scene_file.write_text(code, encoding="utf-8")
 
             script_filename = "scene.py"
-            if probe_enabled:
+            if narration_beats is not None:
+                import json as _json
+
+                (work_path / "narration_beats.json").write_text(
+                    _json.dumps(narration_beats, indent=2),
+                    encoding="utf-8",
+                )
+
+            if probe_enabled or narration_beats is not None:
+                from manim_harness.audio.timeline import build_combined_wrapper_source
+
                 wrapper_file = work_path / "_probe_wrapper.py"
                 wrapper_file.write_text(
-                    build_probe_wrapper_source(resolved_scene),
+                    build_combined_wrapper_source(
+                        resolved_scene,
+                        enable_layout_probe=probe_enabled,
+                        enable_narration_timeline=narration_beats is not None,
+                    ),
                     encoding="utf-8",
                 )
                 script_filename = "_probe_wrapper.py"
@@ -421,6 +436,16 @@ class DockerSandboxRunner:
                 except Exception:
                     probe_result = None
 
+            timeline_manifest: dict | None = None
+            manifest_json = work_path / "timeline_manifest.json"
+            if narration_beats is not None and manifest_json.exists():
+                try:
+                    import json
+
+                    timeline_manifest = json.loads(manifest_json.read_text(encoding="utf-8"))
+                except Exception:  # noqa: BLE001
+                    timeline_manifest = None
+
             return SandboxResult(
                 success=True,
                 exit_code=0,
@@ -432,4 +457,5 @@ class DockerSandboxRunner:
                 duration_seconds=duration,
                 command=cmd,
                 layout_probe=probe_result,
+                timeline_manifest=timeline_manifest,
             )

@@ -458,6 +458,7 @@ def run(
         enable_narration=narration,
         tts_voice=voice,
         retry_policy=settings.build_stage_retry_policy(max_retries_override=retries),
+        narration_sync_config=settings.build_narration_sync_config(),
     )
 
     summary = Table(title=f"Pipeline Summary ({variant})")

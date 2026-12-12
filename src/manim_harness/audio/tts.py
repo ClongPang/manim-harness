@@ -83,24 +83,42 @@ def compute_beat_timing(
     return run_time, wait_time, total_sec
 
 
-def format_narration_timing_prompt(plan: NarrationPlan) -> str:
-    """Format exact per-beat run_time and wait constraints for the Manim generator/fixer."""
+def format_narration_timing_prompt(
+    plan: NarrationPlan,
+    *,
+    use_beat_context: bool = True,
+) -> str:
+    """Format beat-timeline context manager instructions or fallback timing hints."""
     lines = [
         "## Audio Narration Timing Constraints (MUST FOLLOW)",
         f"A synchronized {plan.total_duration_sec:.2f}s voiceover track ({plan.voice}) will be muxed onto your rendered video.",
-        "Synchronize every animation step with the spoken beats below using explicit `run_time=...` and `self.wait(...)` calls:",
-        "",
     ]
-    for b in plan.beats:
+    if use_beat_context:
         lines.append(
-            f"- Beat {b.index} ({b.total_sec:.2f}s total | audio={b.audio_duration_sec:.2f}s): "
-            f'Spoken: "{b.text}" | Visual: {b.visual_cue} | '
-            f"Use `run_time={b.target_run_time:.2f}` for the animation(s), then `self.wait({b.target_wait_time:.2f})`."
+            "Wrap each beat's animations inside `with self.narration_beat(i):` (provided automatically by the sandbox runtime) so timing and padding stay beat-aligned:"
         )
+    else:
+        lines.append(
+            "Synchronize every animation step with the spoken beats below using explicit `run_time=...` and `self.wait(...)` calls:"
+        )
+    lines.append("")
+    for b in plan.beats:
+        if use_beat_context:
+            lines.append(
+                f"- Beat {b.index} (`with self.narration_beat({b.index}):`, {b.total_sec:.2f}s total | audio={b.audio_duration_sec:.2f}s): "
+                f'Spoken: "{b.text}" | Visual: {b.visual_cue} | '
+                f"Suggested `run_time={b.target_run_time:.2f}`, `self.wait({b.target_wait_time:.2f})` (runtime auto-pads if shorter)."
+            )
+        else:
+            lines.append(
+                f"- Beat {b.index} ({b.total_sec:.2f}s total | audio={b.audio_duration_sec:.2f}s): "
+                f'Spoken: "{b.text}" | Visual: {b.visual_cue} | '
+                f"Use `run_time={b.target_run_time:.2f}` for the animation(s), then `self.wait({b.target_wait_time:.2f})`."
+            )
     lines.extend(
         [
             "",
-            f"Total scene runtime MUST be close to {plan.total_duration_sec:.2f}s (±1.0s) so visuals match the voiceover.",
+            f"Total scene runtime should be close to {plan.total_duration_sec:.2f}s (±1.0s) so visuals match the voiceover.",
         ]
     )
     return "\n".join(lines)

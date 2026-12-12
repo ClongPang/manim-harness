@@ -1,5 +1,21 @@
-"""Free Edge TTS voiceover planning, duration probing, and audio-video muxing."""
+"""Free Edge TTS voiceover planning, timeline synchronization, and audio-video muxing."""
 
+from manim_harness.audio.timeline import (
+    BeatTimelineEntry,
+    NarrationSyncConfig,
+    TimelineManifest,
+    analyze_timeline_manifest,
+    build_combined_wrapper_source,
+    build_narration_beats_payload,
+    build_narration_hook_source,
+    build_timeline_ffmpeg_filter,
+    build_timeline_vtt_cues,
+    detect_timeline_overflows,
+    is_complete_timeline_manifest,
+    parse_deduplicated_entries,
+    render_webvtt_from_timeline,
+    stitch_audio_from_timeline,
+)
 from manim_harness.audio.tts import (
     NarrationBeat,
     NarrationPlan,
@@ -18,18 +34,32 @@ from manim_harness.audio.tts import (
 )
 
 __all__ = [
+    "BeatTimelineEntry",
     "NarrationBeat",
     "NarrationPlan",
+    "NarrationSyncConfig",
+    "TimelineManifest",
+    "analyze_timeline_manifest",
+    "build_combined_wrapper_source",
+    "build_narration_beats_payload",
+    "build_narration_hook_source",
     "build_narration_plan",
+    "build_timeline_ffmpeg_filter",
+    "build_timeline_vtt_cues",
     "build_vtt_cues",
     "compute_beat_timing",
+    "detect_timeline_overflows",
     "format_narration_timing_prompt",
     "format_vtt_timestamp",
     "generate_narration_beats",
+    "is_complete_timeline_manifest",
     "mux_audio_video",
+    "parse_deduplicated_entries",
     "probe_media_duration",
     "render_webvtt",
+    "render_webvtt_from_timeline",
     "resolve_tts_voice",
+    "stitch_audio_from_timeline",
     "stitch_narration_audio",
     "synthesize_edge_tts",
 ]

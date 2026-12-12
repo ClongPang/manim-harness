@@ -158,6 +158,7 @@ def create_app(
             retry_policy=settings.build_stage_retry_policy(
                 max_retries_override=req.max_retries
             ),
+            narration_sync_config=settings.build_narration_sync_config(),
         )
         return {"job_id": rec.job_id, "status": rec.status}
 
@@ -196,6 +197,7 @@ def create_app(
             retry_policy=settings.build_stage_retry_policy(
                 max_retries_override=retry_req.max_retries
             ),
+            narration_sync_config=settings.build_narration_sync_config(),
         )
         return {
             "job_id": rec.job_id,

@@ -4,38 +4,61 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import logging
+import math
 import os
 import re
 import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
+from fractions import Fraction
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from manim_harness.agent.graph import LiteLLMClient, LLMClient, StageRetryPolicy, run_pipeline
+from manim_harness.audio.timeline import (
+    NarrationSyncConfig,
+    TimelineManifest,
+    build_timeline_vtt_cues,
+    is_complete_timeline_manifest,
+)
 from manim_harness.audio.tts import NarrationPlan, build_vtt_cues, probe_media_duration
 from manim_harness.memory.episodic_memory import DualChannelMemoryBank
+from manim_harness.pipeline.style_guide import (
+    SceneStyleGuide,
+    format_style_prompt,
+    format_style_rubric,
+)
 from manim_harness.sandbox.docker_runner import DockerSandboxRunner
 from manim_harness.verify.vlm_reviewer import VLMVisualReviewer
+
+_LOG = logging.getLogger(__name__)
 
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 
 _PLANNER_SYSTEM_PROMPT = """You are a mathematical and algorithmic animation storyboard planner for Manim Community Edition.
 
-Split the user's request into a coherent sequence of independent, self-contained Manim scenes.
+Split the user's request into a coherent sequence of independent, self-contained Manim scenes. First establish one visual style contract that every scene can follow in parallel. Respect any visual style explicitly requested by the user.
 Each scene will be rendered in its own isolated container and stitched sequentially into one final video, so each scene prompt MUST specify complete visual context, formulas/diagrams, layout positioning, and transitions without referring to variables from other scenes.
 
-Return ONLY a valid JSON array with exact schema:
-[
-  {
-    "title": "short descriptive scene title",
-    "prompt": "self-contained Manim animation prompt for this segment",
-    "duration_hint_sec": 8
-  }
-]
+Return ONLY a valid JSON object with this schema:
+{
+  "style_guide": {
+    "background_color": "#0F172A",
+    "palette": {"primary": "#60A5FA", "secondary": "#34D399", "accent": "#FBBF24", "text": "#F8FAFC"},
+    "typography": "consistent title/body/formula size hierarchy",
+    "layout_convention": "shared title, main visualization, and annotation regions",
+    "symbol_glossary": {"concept name": "shared math symbol"},
+    "transition_rule": "brief FadeIn opening and FadeOut clearing within each scene"
+  },
+  "scenes": [
+    {"title": "short descriptive scene title", "prompt": "self-contained Manim animation prompt for this segment", "duration_hint_sec": 8}
+  ]
+}
 """
 
 
@@ -56,8 +79,8 @@ class SceneRunResult(BaseModel):
     prompt: str
     status: str
     attempts: int
-    vlm_score: Optional[int] = None
-    video_path: Optional[str] = None
+    vlm_score: int | None = None
+    video_path: str | None = None
     keyframes: list[str] = Field(default_factory=list)
     last_error: str = ""
     prompt_tokens: int = 0
@@ -71,8 +94,9 @@ class MultiSceneResult(BaseModel):
     prompt: str
     status: str
     scenes: list[SceneRunResult]
-    final_video_path: Optional[str] = None
-    subtitles_path: Optional[str] = None
+    style_guide: SceneStyleGuide | None = None
+    final_video_path: str | None = None
+    subtitles_path: str | None = None
     total_prompt_tokens: int = 0
     total_completion_tokens: int = 0
     elapsed_seconds: float = 0.0
@@ -90,30 +114,50 @@ def _fallback_scenes(prompt: str, num_scenes: int) -> list[SceneSpec]:
     ]
 
 
-def _parse_scene_list(raw_text: str) -> Optional[list[dict[str, Any]]]:
+def _parse_storyboard(
+    raw_text: str,
+) -> tuple[list[dict[str, Any]] | None, SceneStyleGuide | None]:
     text = raw_text.strip()
     match = _FENCED_JSON_RE.search(text)
     if match:
         text = match.group(1).strip()
 
-    for candidate in (text,):
+    candidates = [text]
+    for opening, closing in (("{", "}"), ("[", "]")):
+        start, end = text.find(opening), text.rfind(closing)
+        if start != -1 and end > start:
+            candidates.append(text[start : end + 1])
+    for candidate in candidates:
         try:
             parsed = json.loads(candidate)
-            if isinstance(parsed, list):
-                return [item for item in parsed if isinstance(item, dict)]
         except json.JSONDecodeError:
-            pass
+            continue
+        if isinstance(parsed, list):
+            return [item for item in parsed if isinstance(item, dict)], None
+        if isinstance(parsed, dict) and isinstance(parsed.get("scenes"), list):
+            raw_guide = parsed.get("style_guide")
+            try:
+                guide = (
+                    SceneStyleGuide.model_validate(
+                        {
+                            key: value
+                            for key, value in raw_guide.items()
+                            if value is not None
+                            and not (isinstance(value, str) and not value.strip())
+                        }
+                    )
+                    if isinstance(raw_guide, dict)
+                    else None
+                )
+            except ValidationError:
+                guide = None
+            return [item for item in parsed["scenes"] if isinstance(item, dict)], guide
+    return None, None
 
-    start = text.find("[")
-    end = text.rfind("]")
-    if start != -1 and end > start:
-        try:
-            parsed = json.loads(text[start : end + 1])
-            if isinstance(parsed, list):
-                return [item for item in parsed if isinstance(item, dict)]
-        except json.JSONDecodeError:
-            pass
-    return None
+
+def _parse_scene_list(raw_text: str) -> list[dict[str, Any]] | None:
+    """Compatibility helper for legacy scene-array callers."""
+    return _parse_storyboard(raw_text)[0]
 
 
 def plan_scenes(
@@ -123,8 +167,19 @@ def plan_scenes(
     num_scenes: int = 1,
 ) -> tuple[list[SceneSpec], int, int]:
     """Decompose a complex prompt into 1..N self-contained Manim SceneSpecs."""
+    specs, _, p_toks, c_toks = plan_storyboard(prompt, llm_client, model, num_scenes)
+    return specs, p_toks, c_toks
+
+
+def plan_storyboard(
+    prompt: str,
+    llm_client: LLMClient,
+    model: str,
+    num_scenes: int = 1,
+) -> tuple[list[SceneSpec], SceneStyleGuide | None, int, int]:
+    """Plan independent scenes and a frozen shared style before rendering."""
     if num_scenes <= 1:
-        return [SceneSpec(index=1, title="Main Scene", prompt=prompt)], 0, 0
+        return [SceneSpec(index=1, title="Main Scene", prompt=prompt)], None, 0, 0
 
     raw_text, p_toks, c_toks = llm_client.complete(
         [
@@ -139,9 +194,9 @@ def plan_scenes(
         ],
         model,
     )
-    items = _parse_scene_list(raw_text)
+    items, style_guide = _parse_storyboard(raw_text)
     if not items:
-        return _fallback_scenes(prompt, num_scenes), p_toks, c_toks
+        return _fallback_scenes(prompt, num_scenes), style_guide, p_toks, c_toks
 
     specs: list[SceneSpec] = []
     for idx, item in enumerate(items[:num_scenes], start=1):
@@ -165,14 +220,77 @@ def plan_scenes(
                 duration_hint_sec=8,
             )
         )
-    return specs, p_toks, c_toks
+    return specs, style_guide, p_toks, c_toks
+
+
+def probe_video_fps(
+    video_path: Path,
+    sandbox_image: str = "manim-harness-sandbox:latest",
+) -> int:
+    """Read the first video stream's frame rate, using Docker ffprobe if needed."""
+    resolved = video_path.resolve()
+
+    def _parse_fps(output: str) -> int | None:
+        try:
+            streams = json.loads(output).get("streams", [])
+            if not isinstance(streams, list):
+                return None
+            for stream in streams:
+                if not isinstance(stream, dict):
+                    continue
+                for key in ("avg_frame_rate", "r_frame_rate"):
+                    try:
+                        value = float(Fraction(str(stream.get(key, "0/0"))))
+                    except (ValueError, ZeroDivisionError):
+                        continue
+                    if math.isfinite(value) and 1 <= value <= 240:
+                        return round(value)
+        except (ValueError, ZeroDivisionError, TypeError, AttributeError):
+            return None
+        return None
+
+    probe_args = [
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=avg_frame_rate,r_frame_rate", "-of", "json",
+    ]
+    if shutil.which("ffprobe"):
+        try:
+            proc = subprocess.run(
+                [*probe_args, str(resolved)],
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+            if proc.returncode == 0:
+                fps = _parse_fps(proc.stdout)
+                if fps is not None:
+                    return fps
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    if resolved.is_file():
+        try:
+            proc = subprocess.run(
+                [
+                    "docker", "run", "--rm", "--network=none",
+                    "-v", f"{resolved.parent}:/work:ro", sandbox_image,
+                    *probe_args, f"/work/{resolved.name}",
+                ],
+                capture_output=True, text=True, timeout=30, check=False,
+            )
+            if proc.returncode == 0:
+                fps = _parse_fps(proc.stdout)
+                if fps is not None:
+                    return fps
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return 30
 
 
 def concat_videos(
     video_paths: list[Path],
     output_path: Path,
     sandbox_image: str = "manim-harness-sandbox:latest",
-) -> Optional[Path]:
+    fps: int | None = None,
+) -> Path | None:
     """Concatenate ordered scene MP4 files into output_path using FFmpeg."""
     existing = [p.resolve() for p in video_paths if p.exists() and p.is_file()]
     if not existing:
@@ -183,6 +301,10 @@ def concat_videos(
     if len(existing) == 1:
         shutil.copy2(existing[0], output_path)
         return output_path
+
+    output_fps = fps if fps is not None and fps > 0 else probe_video_fps(
+        existing[0], sandbox_image=sandbox_image
+    )
 
     list_file = output_path.parent / "concat_list.txt"
 
@@ -207,7 +329,7 @@ def concat_videos(
                 "-pix_fmt",
                 "yuv420p",
                 "-r",
-                "15",
+                str(output_fps),
                 "-c:a",
                 "aac",
                 "-b:a",
@@ -254,7 +376,7 @@ def concat_videos(
                 "-pix_fmt",
                 "yuv420p",
                 "-r",
-                "15",
+                str(output_fps),
                 "-c:a",
                 "aac",
                 "-b:a",
@@ -269,7 +391,7 @@ def concat_videos(
         if output_path.exists() and output_path.stat().st_size > 0:
             return output_path
     except Exception:  # noqa: BLE001
-        pass
+        _LOG.debug("Docker video concatenation failed", exc_info=True)
 
     return None
 
@@ -279,20 +401,38 @@ def merge_scene_subtitles(
     output_dir: Path,
     output_vtt: Path,
     sandbox_image: str = "manim-harness-sandbox:latest",
-) -> Optional[Path]:
+) -> Path | None:
     """Merge per-scene narration.json tracks into one time-offset WebVTT subtitle file."""
     cues: list[str] = []
     cue_idx = 1
     offset = 0.0
     for sc in sorted(scene_results, key=lambda item: item.index):
-        nar_path = output_dir / f"scene_{sc.index}" / "narration.json"
+        scene_dir = output_dir / f"scene_{sc.index}"
+        nar_path = scene_dir / "narration.json"
+        manifest_path = scene_dir / "timeline_manifest.json"
         scene_dur = 0.0
         if sc.video_path and Path(sc.video_path).is_file():
             scene_dur = probe_media_duration(Path(sc.video_path), sandbox_image=sandbox_image)
         if nar_path.is_file():
             try:
                 plan = NarrationPlan.model_validate_json(nar_path.read_text(encoding="utf-8"))
-                if plan.beats:
+                used_timeline = False
+                if manifest_path.is_file():
+                    raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    if is_complete_timeline_manifest(raw_manifest, plan):
+                        manifest = TimelineManifest.model_validate(raw_manifest)
+                        sc_cues, cue_idx, _ = build_timeline_vtt_cues(
+                            plan,
+                            manifest,
+                            offset_sec=offset,
+                            start_cue_index=cue_idx,
+                        )
+                        cues.extend(sc_cues)
+                        used_timeline = True
+                if used_timeline:
+                    if scene_dur <= 0 and manifest.total_video_sec > 0:
+                        scene_dur = float(manifest.total_video_sec)
+                elif plan.beats:
                     sc_cues, cue_idx, _ = build_vtt_cues(
                         plan.beats,
                         offset_sec=offset,
@@ -302,7 +442,7 @@ def merge_scene_subtitles(
                 if scene_dur <= 0:
                     scene_dur = float(plan.total_duration_sec)
             except Exception:  # noqa: BLE001
-                pass
+                _LOG.debug("Could not merge subtitles for scene %s", sc.index, exc_info=True)
         offset += scene_dur
 
     if not cues:
@@ -318,9 +458,9 @@ def run_multi_scene(
     prompt: str,
     output_dir: Path,
     runner: DockerSandboxRunner,
-    llm_client: Optional[LLMClient] = None,
-    vlm_reviewer: Optional[VLMVisualReviewer] = None,
-    memory_bank: Optional[DualChannelMemoryBank] = None,
+    llm_client: LLMClient | None = None,
+    vlm_reviewer: VLMVisualReviewer | None = None,
+    memory_bank: DualChannelMemoryBank | None = None,
     model: str = "deepseek/deepseek-chat",
     num_scenes: int = 1,
     max_concurrency: int = 2,
@@ -329,13 +469,14 @@ def run_multi_scene(
     memory_top_k_pos: int = 2,
     memory_top_k_neg: int = 3,
     memory_min_relevance: float = 0.25,
-    on_event: Optional[Callable[[dict[str, Any]], None]] = None,
-    pipeline_fn: Optional[Callable[..., dict[str, Any]]] = None,
-    concat_fn: Optional[Callable[[list[Path], Path], Optional[Path]]] = None,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+    pipeline_fn: Callable[..., dict[str, Any]] | None = None,
+    concat_fn: Callable[[list[Path], Path], Path | None] | None = None,
     enable_narration: bool = False,
-    tts_voice: Optional[str] = None,
-    cancel_event: Optional[threading.Event] = None,
-    retry_policy: Optional[StageRetryPolicy] = None,
+    tts_voice: str | None = None,
+    cancel_event: threading.Event | None = None,
+    retry_policy: StageRetryPolicy | None = None,
+    narration_sync_config: NarrationSyncConfig | None = None,
 ) -> MultiSceneResult:
     """Plan, concurrently execute across Docker workers, and stitch a multi-scene animation."""
     t0 = time.monotonic()
@@ -352,17 +493,26 @@ def run_multi_scene(
             on_event(payload)
 
     _emit({"type": "planning_started", "job_id": job_id, "num_scenes": num_scenes})
-    specs, plan_p_toks, plan_c_toks = plan_scenes(
+    specs, style_guide, plan_p_toks, plan_c_toks = plan_storyboard(
         prompt=prompt,
         llm_client=client,
         model=model,
         num_scenes=num_scenes,
     )
+    style_context = format_style_prompt(style_guide) if style_guide is not None else ""
+    style_rubric = format_style_rubric(style_guide) if style_guide is not None else ""
+    if num_scenes > 1:
+        style_path = output_dir / "style_guide.json"
+        if style_guide is not None:
+            style_path.write_text(style_guide.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        else:
+            style_path.unlink(missing_ok=True)
     _emit(
         {
             "type": "scenes_planned",
             "job_id": job_id,
             "scenes": [s.model_dump() for s in specs],
+            "style_guide": style_guide.model_dump() if style_guide is not None else None,
         }
     )
 
@@ -416,6 +566,9 @@ def run_multi_scene(
                 if enable_narration:
                     pipe_kwargs["enable_narration"] = True
                     pipe_kwargs["tts_voice"] = tts_voice
+                if style_guide is not None:
+                    pipe_kwargs["style_context"] = style_context
+                    pipe_kwargs["vlm_rubric"] = style_rubric
                 state = pipeline_fn(**pipe_kwargs)
             else:
                 state = run_pipeline(
@@ -439,6 +592,9 @@ def run_multi_scene(
                     tts_voice=tts_voice,
                     cancel_event=cancel_event,
                     retry_policy=retry_policy,
+                    narration_sync_config=narration_sync_config,
+                    style_context=style_context,
+                    vlm_rubric=style_rubric,
                 )
 
             kf_dir = scene_dir / "keyframes"
@@ -501,7 +657,7 @@ def run_multi_scene(
         if s.video_path and Path(s.video_path).exists()
     ]
 
-    final_video: Optional[Path] = None
+    final_video: Path | None = None
     if video_inputs:
         _emit({"type": "stitching_started", "job_id": job_id, "count": len(video_inputs)})
         stitcher = concat_fn or (
@@ -541,6 +697,7 @@ def run_multi_scene(
         prompt=prompt,
         status=overall_status,
         scenes=scene_results,
+        style_guide=style_guide,
         final_video_path=str(final_video) if final_video is not None else None,
         subtitles_path=str(subtitles_file) if subtitles_file is not None else None,
         total_prompt_tokens=total_p,

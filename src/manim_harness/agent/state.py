@@ -39,10 +39,14 @@ class HarnessState(TypedDict):
     memory_saved_pos: int
     memory_saved_neg: int
     narration_context: str
+    style_context: str
     target_duration_sec: float | None
+    narration_beats_payload: dict[str, Any] | None
+    timeline_manifest: dict[str, Any] | None
     vlm_rubric: str
     best_code: str
     best_video_path: str | None
     best_vlm_score: int | None
+    best_timeline_manifest: dict[str, Any] | None
     stage_failures: dict[str, int]
     budget_exhausted_reason: str

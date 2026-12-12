@@ -24,6 +24,14 @@ from manim_harness.agent.nodes import (
 )
 from manim_harness.agent.retry_policy import StageRetryPolicy
 from manim_harness.agent.state import HarnessState
+from manim_harness.audio.timeline import (
+    NarrationSyncConfig,
+    analyze_timeline_manifest,
+    build_narration_beats_payload,
+    is_complete_timeline_manifest,
+    render_webvtt_from_timeline,
+    stitch_audio_from_timeline,
+)
 from manim_harness.audio.tts import (
     NarrationPlan,
     build_narration_plan,
@@ -54,6 +62,7 @@ def build_graph(
     cancel_event: threading.Event | None = None,
     freeze_memory: bool = False,
     retry_policy: StageRetryPolicy | None = None,
+    narration_sync_config: NarrationSyncConfig | None = None,
 ):
     """Compile the LangGraph self-healing state machine (V0, V1, V2, or V3)."""
     config = GraphRuntimeConfig(
@@ -67,6 +76,7 @@ def build_graph(
         freeze_memory=freeze_memory,
         cancel_event=cancel_event,
         retry_policy=retry_policy,
+        narration_sync_config=narration_sync_config,
     )
     nodes = HarnessNodeSet(
         runner=runner,
@@ -118,6 +128,7 @@ def build_v0_graph(
     cancel_event: threading.Event | None = None,
     freeze_memory: bool = False,
     retry_policy: StageRetryPolicy | None = None,
+    narration_sync_config: NarrationSyncConfig | None = None,
 ):
     """Backward-compatible V0 graph (precheck, layout probe, VLM, and memory disabled)."""
     return build_graph(
@@ -131,6 +142,7 @@ def build_v0_graph(
         cancel_event=cancel_event,
         freeze_memory=freeze_memory,
         retry_policy=retry_policy,
+        narration_sync_config=narration_sync_config,
     )
 
 
@@ -169,6 +181,7 @@ def _restore_best_artifact(final_state: dict[str, Any], output_dir: Path) -> Non
                 final_state["current_code"] = final_state["best_code"]
             if best_score is not None:
                 final_state["last_vlm_score"] = best_score
+            final_state["timeline_manifest"] = final_state.get("best_timeline_manifest")
     (output_dir / ".best_scene.mp4").unlink(missing_ok=True)
 
 
@@ -184,6 +197,7 @@ def _write_trace(
     enable_narration: bool,
     narration_plan: NarrationPlan | None,
     tts_voice: str | None,
+    narration_sync_mode: str | None = None,
 ) -> None:
     trace_payload = {
         "variant": variant,
@@ -209,6 +223,7 @@ def _write_trace(
         "tts_voice": narration_plan.voice if narration_plan else tts_voice,
         "narration_duration_sec": narration_plan.total_duration_sec if narration_plan else None,
         "narration_beats": len(narration_plan.beats) if narration_plan else 0,
+        "narration_sync_mode": narration_sync_mode,
         "video_path": final_state.get("video_path"),
         "total_prompt_tokens": final_state.get("total_prompt_tokens"),
         "total_completion_tokens": final_state.get("total_completion_tokens"),
@@ -246,13 +261,18 @@ def run_pipeline(
     narration_builder: Callable[..., NarrationPlan] | None = None,
     mux_fn: Callable[[Path, Path, Path], Path | None] | None = None,
     vlm_rubric: str = "",
+    style_context: str = "",
     cancel_event: threading.Event | None = None,
     freeze_memory: bool = False,
     retry_policy: StageRetryPolicy | None = None,
+    narration_sync_config: NarrationSyncConfig | None = None,
 ) -> dict[str, Any]:
     """Run the LangGraph self-healing loop and persist scene.py and trace.json."""
     output_dir.mkdir(parents=True, exist_ok=True)
     client = llm_client or LiteLLMClient()
+
+    sync_cfg = narration_sync_config or NarrationSyncConfig()
+    use_beat_timeline = sync_cfg.sync_mode == "beat_timeline"
 
     narration_plan: NarrationPlan | None = None
     narration_context = ""
@@ -279,7 +299,10 @@ def run_pipeline(
                 voice=tts_voice,
                 sandbox_image=runner.config.image,
             )
-        narration_context = format_narration_timing_prompt(narration_plan)
+        narration_context = format_narration_timing_prompt(
+            narration_plan,
+            use_beat_context=use_beat_timeline,
+        )
         nar_p_toks = narration_plan.prompt_tokens
         nar_c_toks = narration_plan.completion_tokens
         if on_event is not None:
@@ -308,6 +331,7 @@ def run_pipeline(
         cancel_event=cancel_event,
         freeze_memory=freeze_memory,
         retry_policy=retry_policy,
+        narration_sync_config=narration_sync_config,
     )
 
     initial_state: HarnessState = {
@@ -342,11 +366,19 @@ def run_pipeline(
         "memory_saved_pos": 0,
         "memory_saved_neg": 0,
         "narration_context": narration_context,
+        "style_context": style_context,
         "target_duration_sec": narration_plan.total_duration_sec if narration_plan else None,
+        "narration_beats_payload": (
+            build_narration_beats_payload(narration_plan, config=sync_cfg)
+            if (narration_plan and use_beat_timeline)
+            else None
+        ),
+        "timeline_manifest": None,
         "vlm_rubric": vlm_rubric,
         "best_code": "",
         "best_video_path": None,
         "best_vlm_score": None,
+        "best_timeline_manifest": None,
         "stage_failures": {},
         "budget_exhausted_reason": "",
     }
@@ -382,23 +414,55 @@ def run_pipeline(
     scene_path = output_dir / "scene.py"
     scene_path.write_text(final_state.get("current_code", ""), encoding="utf-8")
 
-    if (
-        narration_plan is not None
-        and final_state.get("video_path")
-        and narration_plan.audio_path
-    ):
-        muxer = mux_fn or (
-            lambda vp, ap, out: mux_audio_video(
-                vp, ap, out, sandbox_image=runner.config.image
+    narration_sync_mode: str | None = None
+    if narration_plan is not None and final_state.get("video_path"):
+        raw_manifest = final_state.get("timeline_manifest")
+        chosen_audio_path: str | None = narration_plan.audio_path
+        if use_beat_timeline and is_complete_timeline_manifest(raw_manifest, narration_plan):
+            manifest = analyze_timeline_manifest(
+                raw_manifest,
+                narration_plan,
+                config=sync_cfg,
             )
-        )
-        muxed = muxer(
-            Path(str(final_state["video_path"])),
-            Path(narration_plan.audio_path),
-            output_dir / "GeneratedScene_narrated.mp4",
-        )
-        if muxed is not None and muxed.exists():
-            final_state["video_path"] = str(muxed)
+            timeline_mp3: Path | None = None
+            if mux_fn is None:
+                timeline_mp3 = stitch_audio_from_timeline(
+                    narration_plan,
+                    manifest,
+                    output_dir / "narration_timeline.mp3",
+                    config=sync_cfg,
+                    sandbox_image=runner.config.image,
+                )
+            if mux_fn is not None or timeline_mp3 is not None:
+                narration_sync_mode = "beat_timeline"
+                (output_dir / "timeline_manifest.json").write_text(
+                    manifest.model_dump_json(indent=2),
+                    encoding="utf-8",
+                )
+                (output_dir / "subtitles.vtt").write_text(
+                    render_webvtt_from_timeline(narration_plan, manifest),
+                    encoding="utf-8",
+                )
+                if timeline_mp3 is not None:
+                    chosen_audio_path = str(timeline_mp3)
+            else:
+                narration_sync_mode = "total_duration_fallback"
+        else:
+            narration_sync_mode = "total_duration_fallback"
+
+        if chosen_audio_path:
+            muxer = mux_fn or (
+                lambda vp, ap, out: mux_audio_video(
+                    vp, ap, out, sandbox_image=runner.config.image
+                )
+            )
+            muxed = muxer(
+                Path(str(final_state["video_path"])),
+                Path(chosen_audio_path),
+                output_dir / "GeneratedScene_narrated.mp4",
+            )
+            if muxed is not None and muxed.exists():
+                final_state["video_path"] = str(muxed)
 
     variant = _resolve_variant(
         enable_precheck=enable_precheck,
@@ -417,6 +481,7 @@ def run_pipeline(
         enable_narration=enable_narration,
         narration_plan=narration_plan,
         tts_voice=tts_voice,
+        narration_sync_mode=narration_sync_mode,
     )
     return final_state
 
