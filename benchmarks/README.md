@@ -45,7 +45,7 @@ uv run manim-harness report --out eval_outputs_v1 --grade-baseline --benchmark b
 - **Source**: `nabin2004/ManiBench` Pilot dataset (schema v2.0, 12 problems `MB-001`..`MB-012`), MIT license.
 - **Difficulty mapping**: level <=2 -> easy (2), level 3 -> medium (5), level >=4 -> hard (5); original level kept in `source_type`.
 - **Rubric fields**: `pedagogical_intent`, `required_visual_events` (critical ones prefixed `[CRITICAL]`), `coverage_requirements`, `common_failure_modes`, `version_conflict_notes`.
-- **Automatic VLM rubric injection**: when a task has rubric fields, `eval` passes `BenchmarkTask.format_vlm_rubric()` to the VLM reviewer (both in the V2/V3 loop and in `report --grade-baseline`), so the judge checks the required visual events instead of generic quality only. Tasks without rubric fields (mini, v1) behave exactly as before.
+- **Automatic VLM rubric injection**: when a task has rubric fields, `report --grade-baseline` / `--grade-all` passes `BenchmarkTask.format_vlm_rubric()` to the offline VLM judge (so the judge checks required visual events without leaking ground-truth rubrics into the generator/in-loop reviewer during `eval`). Tasks without rubric fields (mini, v1) behave identically.
 
 ```bash
 python3 scripts/import_manibench.py --input path/to/ManiBench_Pilot_Dataset.json --output benchmarks/manibench_pilot.json
@@ -73,3 +73,7 @@ uv run manim-harness report --out eval_v1_heldout \
   --benchmark benchmarks/manim_bench_v1.json \
   --grade-all --judge-model gemini/gemini-2.5-flash --judge-api-key "$GEMINI_API_KEY"
 ```
+
+### Reporting Guarantees
+- **Locked Denominator `N`**: `Visual Pass`, `Render Pass`, and `Avg Visual Score` always divide by all `N` benchmark tasks (infra errors and ungraded tasks count as `0`), preventing inflated pass rates.
+- **Mixed-Judge Warning**: If variants in `ablation_report.md` were scored by different judges (e.g., `V0/V1` offline vs. `V2/V3` in-loop), `report` emits a warning banner; run `report --grade-all --judge-model <model>` to align all variants under one external judge.

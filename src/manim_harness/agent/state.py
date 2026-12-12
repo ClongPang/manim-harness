@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional, TypedDict
+from typing import Any, TypedDict
 
 
 class HarnessState(TypedDict):
@@ -28,15 +28,21 @@ class HarnessState(TypedDict):
     enable_vlm_review: bool
     layout_probe_catches: int
     vlm_rejections: int
-    last_vlm_score: Optional[int]
-    layout_passed: Optional[bool]
+    last_vlm_score: int | None
+    layout_passed: bool | None
     vlm_passed: bool
     enable_memory: bool
     retrieved_memory_context: str
+    retrieved_memory_ids: list[int]
     memory_pos_hits: int
     memory_neg_hits: int
     memory_saved_pos: int
     memory_saved_neg: int
     narration_context: str
-    target_duration_sec: Optional[float]
+    target_duration_sec: float | None
     vlm_rubric: str
+    best_code: str
+    best_video_path: str | None
+    best_vlm_score: int | None
+    stage_failures: dict[str, int]
+    budget_exhausted_reason: str

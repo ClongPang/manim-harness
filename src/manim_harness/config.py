@@ -40,7 +40,59 @@ class Settings(BaseSettings):
     memory_top_k_neg: int = 3
     memory_min_relevance: float = 0.25
 
+    embedding_model: str = "openai/text-embedding-v3"
+    embedding_api_key: str = ""
+    embedding_api_base: str = ""
+
     max_retries: int = 3
+
+    # L1 transport retry settings
+    llm_api_max_retries: int = 3
+    llm_api_base_delay: float = 2.0
+    llm_api_timeout: float = 180.0
+    embedding_max_retries: int = 2
+
+    # L2/L3 decoupled stage & run budgets (optional; None preserves single-counter max_retries)
+    precheck_max_retries: int | None = None
+    render_max_retries: int | None = None
+    layout_max_retries: int | None = None
+    vlm_max_retries: int | None = None
+    max_total_tokens: int | None = None
+
+    def build_model_gateway(self):
+        """Construct a shared ModelGateway from configured L1 transport settings."""
+        from manim_harness.llm import ModelGateway, TransportRetryPolicy
+
+        return ModelGateway(
+            chat_policy=TransportRetryPolicy(
+                max_retries=self.llm_api_max_retries,
+                base_delay=self.llm_api_base_delay,
+                timeout=self.llm_api_timeout,
+            ),
+            vision_policy=TransportRetryPolicy(
+                max_retries=self.llm_api_max_retries,
+                base_delay=self.llm_api_base_delay,
+                timeout=min(120.0, self.llm_api_timeout),
+            ),
+            embedding_policy=TransportRetryPolicy(
+                max_retries=self.embedding_max_retries,
+                base_delay=1.0,
+                timeout=30.0,
+            ),
+        )
+
+    def build_stage_retry_policy(self, max_retries_override: int | None = None):
+        """Construct a StageRetryPolicy from settings (optionally overriding total attempts)."""
+        from manim_harness.agent.retry_policy import StageRetryPolicy
+
+        return StageRetryPolicy(
+            max_total_attempts=max_retries_override or self.max_retries,
+            precheck_max_retries=self.precheck_max_retries,
+            render_max_retries=self.render_max_retries,
+            layout_max_retries=self.layout_max_retries,
+            vlm_max_retries=self.vlm_max_retries,
+            max_total_tokens=self.max_total_tokens,
+        )
 
     def has_any_api_key(self) -> bool:
         """Return True if at least one LLM provider API key is configured."""
@@ -53,6 +105,21 @@ class Settings(BaseSettings):
     def has_vlm_config(self) -> bool:
         """Return True if VLM visual review API key and model are configured."""
         return bool(self.vlm_api_key.strip() and self.vlm_model.strip())
+
+    def resolve_embedding_config(self) -> tuple[str, str, str]:
+        """Return (model, api_key, api_base) for memory embeddings, or empty strings."""
+        model = self.embedding_model.strip() or "openai/text-embedding-v3"
+        if self.embedding_api_key.strip():
+            return model, self.embedding_api_key.strip(), self.embedding_api_base.strip()
+        if self.vlm_api_key.strip():
+            return (
+                model,
+                self.vlm_api_key.strip(),
+                self.embedding_api_base.strip() or self.vlm_api_base.strip(),
+            )
+        if self.openai_api_key.strip():
+            return model, self.openai_api_key.strip(), self.embedding_api_base.strip()
+        return "", "", ""
 
 
 def load_settings() -> Settings:

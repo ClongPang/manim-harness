@@ -12,10 +12,11 @@ from dotenv import load_dotenv
 from rich.console import Console
 from rich.table import Table
 
-from manim_harness.agent.graph import run_pipeline
+from manim_harness.agent.graph import LiteLLMClient, run_pipeline
 from manim_harness.config import load_settings
 from manim_harness.eval.runner import (
     EvalSummary,
+    effective_avg_visual_score,
     effective_render_pass_stats,
     effective_visual_pass_stats,
     grade_summary_with_vlm,
@@ -25,7 +26,7 @@ from manim_harness.eval.runner import (
     render_comparison_markdown,
     run_benchmark,
 )
-from manim_harness.memory.episodic_memory import DualChannelMemoryBank
+from manim_harness.memory.episodic_memory import DualChannelMemoryBank, LiteLLMEmbedder
 from manim_harness.sandbox.docker_runner import DockerSandboxRunner, SandboxConfig
 from manim_harness.verify.vlm_reviewer import VLMVisualReviewer
 
@@ -60,7 +61,7 @@ def _make_runner(
     return DockerSandboxRunner(config=config), settings.llm_model
 
 
-def _make_vlm_reviewer() -> VLMVisualReviewer:
+def _make_vlm_reviewer(gateway=None) -> VLMVisualReviewer:
     settings = load_settings()
     return VLMVisualReviewer(
         model=settings.vlm_model,
@@ -68,12 +69,27 @@ def _make_vlm_reviewer() -> VLMVisualReviewer:
         api_base=settings.vlm_api_base,
         min_score=settings.vlm_min_score,
         sandbox_image=settings.sandbox_image,
+        gateway=gateway,
     )
 
 
-def _make_memory_bank(db_path: Optional[Path] = None) -> DualChannelMemoryBank:
+def _make_memory_bank(db_path: Optional[Path] = None, gateway=None) -> DualChannelMemoryBank:
     settings = load_settings()
-    return DualChannelMemoryBank(db_path=db_path or Path(settings.memory_db_path))
+    emb_model, emb_key, emb_base = settings.resolve_embedding_config()
+    embedder = (
+        LiteLLMEmbedder(
+            model=emb_model,
+            api_key=emb_key,
+            api_base=emb_base or None,
+            gateway=gateway,
+        )
+        if emb_key
+        else None
+    )
+    return DualChannelMemoryBank(
+        db_path=db_path or Path(settings.memory_db_path),
+        embedder=embedder,
+    )
 
 
 def _require_docker_ready(runner: DockerSandboxRunner) -> None:
@@ -169,7 +185,10 @@ def _print_ablation_table(summaries: list[EvalSummary]) -> None:
     )
     table.add_row(
         "Avg Visual Score",
-        *[f"{s.avg_vlm_score:.2f}" if s.avg_vlm_score is not None else "N/A" for s in summaries],
+        *[
+            f"{score:.2f}" if score is not None else "N/A"
+            for score in (effective_avg_visual_score(s) for s in summaries)
+        ],
     )
     table.add_row("Infra Errors", *[str(c) for c in err_counts])
     table.add_row("Avg Render (s)", *[f"{s.avg_render_seconds:.2f}s" for s in summaries])
@@ -400,8 +419,9 @@ def run(
     settings = load_settings()
     runner, default_model = _make_runner(timeout=timeout, quality=quality)
     _require_docker_ready(runner)
-    vlm_reviewer = _make_vlm_reviewer()
-    memory_bank = _make_memory_bank() if memory else None
+    gateway = settings.build_model_gateway()
+    vlm_reviewer = _make_vlm_reviewer(gateway=gateway)
+    memory_bank = _make_memory_bank(gateway=gateway) if memory else None
 
     chosen_model = model or default_model
     retries = max_retries or settings.max_retries
@@ -423,6 +443,7 @@ def run(
         prompt=prompt,
         output_dir=run_dir,
         runner=runner,
+        llm_client=LiteLLMClient(gateway=gateway),
         vlm_reviewer=vlm_reviewer,
         memory_bank=memory_bank,
         model=chosen_model,
@@ -436,6 +457,7 @@ def run(
         memory_min_relevance=settings.memory_min_relevance,
         enable_narration=narration,
         tts_voice=voice,
+        retry_policy=settings.build_stage_retry_policy(max_retries_override=retries),
     )
 
     summary = Table(title=f"Pipeline Summary ({variant})")
@@ -590,6 +612,7 @@ def eval_cmd(
             resume=resume,
             freeze_memory=freeze_memory,
             benchmark_name=benchmark.name,
+            retry_policy=settings.build_stage_retry_policy(max_retries_override=retries),
         )
         _print_eval_summary(summary)
         return summary

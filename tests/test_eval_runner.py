@@ -598,3 +598,34 @@ def test_wilson_ci_and_force_regrade_under_external_judge(tmp_path: Path) -> Non
     assert "**Visual Judge**: `gemini/gemini-2.5-flash`" in md
     assert "frozen=True, entries_at_start=40" in md
     assert "Visual Pass 95% CI" in md
+
+
+def test_effective_avg_visual_score_locks_denominator_to_all_tasks() -> None:
+    from manim_harness.eval.runner import effective_avg_visual_score
+
+    summary = EvalSummary(
+        variant="v3",
+        model="deepseek/deepseek-flash",
+        total_tasks=4,
+        passed_count=2,
+        pass_at_1_count=0,
+        pass_at_1_rate=0.0,
+        pass_overall_rate=0.5,
+        avg_attempts=2.0,
+        total_precheck_catches=0,
+        avg_precheck_ms=0.0,
+        avg_vlm_score=8.0,  # stale survivor-biased average (16 / 2)
+        avg_render_seconds=2.0,
+        total_prompt_tokens=100,
+        total_completion_tokens=200,
+        results=[
+            TaskEvalResult(task_id="t1", difficulty="easy", category="m", status="succeeded", passed=True, passed_at_1=False, attempts=2, vlm_score=8, visual_passed=True),
+            TaskEvalResult(task_id="t2", difficulty="easy", category="m", status="succeeded", passed=True, passed_at_1=False, attempts=2, vlm_score=8, visual_passed=True),
+            TaskEvalResult(task_id="t3", difficulty="hard", category="m", status="failed_max_retries", passed=False, passed_at_1=False, attempts=3, vlm_score=None),
+            TaskEvalResult(task_id="t4", difficulty="hard", category="m", status="error", passed=False, passed_at_1=False, attempts=0, vlm_score=None),
+        ],
+    )
+    # (8 + 8 + 0 + 0) / 4 = 4.00, not 8.00
+    assert effective_avg_visual_score(summary) == 4.0
+    md = render_ablation_markdown([summary])
+    assert "| Avg Visual Score | 4.00 |" in md

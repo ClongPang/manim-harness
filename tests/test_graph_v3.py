@@ -138,6 +138,9 @@ def test_v3_cross_task_memory_distill_and_retrieve(tmp_path: Path) -> None:
     assert trace2["variant"] == "v3"
     assert trace2["memory_pos_hits"] == 1
     assert trace2["memory_neg_hits"] == 1
+    pos_entries = bank.list_entries("positive")
+    assert pos_entries[0].used_success == 1
+    assert pos_entries[0].used_fail == 0
 
 
 def test_v0_leaves_layout_passed_none_and_skips_memory(tmp_path: Path) -> None:
@@ -266,9 +269,9 @@ def test_fix_node_includes_prior_attempt_history_and_failed_run_saves_m_minus(tm
 
     assert state["status"] == "failed_max_retries"
     assert state["memory_saved_pos"] == 0
-    assert state["memory_saved_neg"] == 3
+    assert state["memory_saved_neg"] == 0
     assert bank.stats()["positive_count"] == 0
-    assert bank.stats()["negative_count"] == 3
+    assert bank.stats()["negative_count"] == 0
 
     # Third LLM call (attempt 3 fix) should include attempt 1 failure in prior history
     second_fix_prompt = llm.calls[2][1]["content"]

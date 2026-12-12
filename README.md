@@ -12,22 +12,22 @@
 START
   │
   ▼
-[retrieve_memory]  (SQLite WAL + FTS5 BM25 + Bigram Cosine relevance-gated M+ / M-)
+[retrieve_memory]  (SQLite WAL + FAISS embeddings + FTS5 BM25 + bilingual cosine + pattern tags)
   │
   ▼
 [generate]         (LiteLLM + exponential backoff retry + timeout guard)
   │
   ▼
-[precheck]         (10ms AST check: syntax, Scene, ManimGL deprecation, 586 CE symbols)
-  ├── fail ──▶ [fix]
+[precheck]         (10ms AST check: syntax, Scene, class_members methods, ManimGL traps, LaTeX braces, 586 CE symbols)
+  ├── fail ──▶ [fix] (prior-attempt history anti-oscillation + duration feedback)
   ▼ pass
-[docker_render + layout_probe]  (--network=none sandbox + rest-frame AABB overlap/OOB probe)
-  ├── crash / geometry violation ──▶ [fix]
+[docker_render + layout_probe]  (--network=none --read-only sandbox + rest-frame AABB OOB/overlap/curve probe + dynamic camera)
+  ├── crash / geometry violation / duration mismatch ──▶ [fix]
   ▼ pass
 [vlm_review]       (4fps motion-aware settled keyframe sampling -> qwen3.8-flash review)
   ├── visual reject ──▶ [fix]
   ▼ pass
-[distill_memory]   (Extract clean M+ structural patterns & M- failure pitfalls -> SQLite)
+[distill_memory]   (Quality-gated M+ / M- extraction & utility tracking -> SQLite + FAISS, skipped when --freeze-memory)
   │
   ▼
  END
@@ -64,7 +64,22 @@ Baseline outputs (`V0`, `V1`) were graded offline with `manim-harness report --g
 | **Avg Attempts** | 2.20 | 1.40 | **1.40** |
 | **Memory Hits / Saved** | 0 / 0 | 0 / 4 | **4 / 4** |
 
-> In the `V3 Warm` run, all **3 tasks that hit relevant episodic memory** (`h01_attention_mechanism`, `h03_quicksort_partition`, `h04_bayes_theorem_area`) passed on the **very first attempt (3/3 = 100% Pass@1)** with an average VLM score of **8.33** (`8`, `9`, `8`). Cross-domain tasks (`h02_fourier_epicycles`, `h05_3d_saddle_surface`) were cleanly gated out (`0` spurious hits).
+> In the `V3 Warm` run, all **3 tasks that hit relevant episodic memory** (`h01_attention_mechanism`, `h03_quicksort_partition`, `h04_bayes_theorem_area`) passed on the **very first attempt (3/3 = 100% Pass@1)** with an average VLM score of **8.33** (`8`, `9`, `8`). Cross-domain tasks (`h02_fourier_epicycles`, `h05_3d_saddle_surface`) were cleanly gated out (`0` spurious hits). *(Note: N=5 pilot showcase; see ManiBench & ManimBench v1 protocols below for larger-scale evaluation.)*
+
+### 3. ManiBench Pilot (12-Task 3Blue1Brown-Style Benchmark, `eval_manibench`)
+
+Evaluated on all 12 tasks from `benchmarks/manibench_pilot.json` (`deepseek/deepseek-flash` generator, locked denominator `N=12` where infra errors count as 0, Wilson 95% CI):
+
+| Metric | V0 | V1 | V2 | V3 | V3 vs V0 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Render Pass** | 7/12 (58.3%) | 12/12 (100.0%) | 11/12 (91.7%) | 12/12 (100.0%) | +41.7pp |
+| **Visual Pass** | 1/12 (8.3%) | 3/12 (25.0%) | 4/12 (33.3%) | 5/12 (41.7%) | +33.3pp |
+| **Visual Pass 95% CI** | [1.5%, 35.4%] | [8.9%, 53.2%] | [13.8%, 60.9%] | [19.3%, 68.0%] | — |
+| **Avg Visual Score** | 3.17 | 5.17 | 4.67 | 4.92 | +1.75 |
+| **Infra Errors** | 5 | 0 | 0 | 0 | -5 |
+| **Precheck / Layout Catches** | 0 / 0 | 1 / 0 | 3 / 15 | 2 / 13 | +2 / +13 |
+
+> **Caveat**: In this snapshot (`eval_manibench/ablation_report.md`), V0/V1 were graded by external judge `openai/qwen4-35b-a3b` while V2/V3 still retain in-loop `qwen3.8-flash` scores (V0 also hit 5 transient API infra errors). Re-run `uv run manim-harness report --out eval_manibench --benchmark benchmarks/manibench_pilot.json --grade-all` for strict single-judge alignment across all variants.
 
 ---
 
@@ -96,7 +111,7 @@ manim-harness/
 │   ├── manim_bench_v1.json         # 100 official ManimBench (v1) test tasks (see benchmarks/README.md)
 │   └── manibench_pilot.json        # 12 ManiBench pilot tasks with VLM rubrics
 ├── docker/
-│   └── Dockerfile                  # Hardened sandbox based on manimcommunity/manim:stable
+│   └── Dockerfile                  # Hardened sandbox pinned to manimcommunity/manim:v0.22.1
 ├── docs/assets/                    # Before/After benchmark keyframe PNGs
 ├── scripts/
 │   ├── export_manim_symbols.py     # Exports Manim CE 0.22.1 symbol table from sandbox
@@ -104,31 +119,31 @@ manim-harness/
 │   └── import_manibench.py         # Converts ManiBench pilot JSON -> benchmarks/manibench_pilot.json
 ├── src/manim_harness/
 │   ├── cli.py                      # check / build-sandbox / run / eval / report / serve / memory CLI
-│   ├── config.py                   # Pydantic settings (.env, LLM + VLM + Memory config)
+│   ├── config.py                   # Pydantic settings (.env, LLM + VLM + Judge + Embedding + Memory)
 │   ├── llm_retry.py                # Shared exponential backoff retry & billing fail-fast guard
 │   ├── agent/
-│   │   ├── state.py                # LangGraph HarnessState
+│   │   ├── state.py                # LangGraph HarnessState (incl. target_duration_sec & vlm_rubric)
 │   │   ├── prompts.py              # Manim CE v0.18+ prompts & code extractor
-│   │   └── graph.py                # V0/V1/V2/V3 self-healing loop + node stream callback
+│   │   └── graph.py                # V0..V3 loop, anti-oscillation fix history, duration check & freeze_memory
 │   ├── audio/
 │   │   └── tts.py                  # Edge TTS voiceover planner, timing constraints & FFmpeg muxing
 │   ├── pipeline/
 │   │   └── multi_scene.py          # Multi-scene LLM planner, concurrent worker pool & FFmpeg stitcher
 │   ├── server/
-│   │   ├── app.py                  # FastAPI async jobs, SSE /events stream & media endpoints
+│   │   ├── app.py                  # FastAPI async jobs, SQLite WAL jobs.db/job_events, SSE & media endpoints
 │   │   └── static/index.html       # Single-page Web Studio preview UI
 │   ├── precheck/
-│   │   ├── manim_symbols.json      # 586 exported Manim CE 0.22.1 public symbols
-│   │   └── ast_checker.py          # 10ms syntax, Scene, security, deprecated & unknown API check
+│   │   ├── manim_symbols.json      # 586 exported Manim CE 0.22.1 public symbols + class_members
+│   │   └── ast_checker.py          # 10ms syntax, Scene, class_members, ManimGL traps & LaTeX brace check
 │   ├── sandbox/
-│   │   └── docker_runner.py        # --network=none sandbox, timeout kill & layout probe wrapper
+│   │   └── docker_runner.py        # --network=none --read-only sandbox, cancel/timeout kill & probe wrapper
 │   ├── verify/
-│   │   ├── layout_probe.py         # Rest-frame AABB out-of-bounds & text overlap probe
-│   │   └── vlm_reviewer.py         # Settled keyframe extraction + Bailian qwen3.8-flash review
+│   │   ├── layout_probe.py         # Rest-frame AABB OOB, text-overlap, text-on-curve & dynamic camera probe
+│   │   └── vlm_reviewer.py         # Settled keyframe extraction, optional rubric & VLM review
 │   ├── memory/
-│   │   └── episodic_memory.py      # SQLite WAL + FTS5 M+/M- hybrid retrieval & distillation
+│   │   └── episodic_memory.py      # SQLite WAL + FAISS (LiteLLMEmbedder) + FTS5 BM25 + bilingual cosine
 │   └── eval/
-│       └── runner.py               # Batch evaluator, offline VLM grader & ablation report generator
+│       └── runner.py               # Batch evaluator, resume/freeze-memory, external judge & Wilson 95% CI
 └── tests/                          # Unit tests + 5 live Docker sandbox tests
 ```
 
@@ -164,14 +179,17 @@ uv run manim-harness run "Animate gradient descent on f(x) = x^2 with a tangent 
 uv run manim-harness run --narration "用中文动画演示梯度下降过程"
 ```
 
-4. **Reproduce 4-variant ablation & unified baseline grading**:
+4. **Reproduce 4-variant ablation & leak-free heterogeneous grading**:
 
 ```bash
-# Run V0, V1, V2, V3 on hard tasks with a fresh memory bank
+# Quick 5-task hard ablation
 uv run manim-harness eval --variant all --difficulty hard --fresh-memory --out eval_outputs_hard
+uv run manim-harness report --out eval_outputs_hard --grade-all --judge-model openai/qwen4-35b-a3b
 
-# Grade ungraded V0/V1 baseline videos offline using the unified VLM judge
-uv run manim-harness report --out eval_outputs_hard --grade-baseline
+# Leak-free ManimBench v1 split (40-task warmup -> frozen 60-task held-out test, see benchmarks/README.md)
+uv run manim-harness eval --benchmark benchmarks/manim_bench_v1.json --variant v3 --offset 0 --limit 40 --fresh-memory --memory-db data/emb_v1_40.db --out eval_v1_warmup
+uv run manim-harness eval --benchmark benchmarks/manim_bench_v1.json --variant all --offset 40 --limit 60 --resume --memory-db data/emb_v1_40.db --freeze-memory --out eval_v1_heldout
+uv run manim-harness report --out eval_v1_heldout --benchmark benchmarks/manim_bench_v1.json --grade-all
 ```
 
 ---
@@ -197,7 +215,7 @@ Key endpoints:
 ## Running Tests
 
 ```bash
-# Run all unit tests (no Docker required)
+# Run all unit tests (no Docker required; currently 78 passed, 5 deselected)
 uv run pytest -m "not docker" -v
 
 # Run all 5 live Docker security, render & layout probe tests (requires Docker Desktop)

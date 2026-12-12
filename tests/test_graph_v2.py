@@ -194,3 +194,77 @@ def test_v2_geometry_only_succeeds_without_vlm(tmp_path: Path) -> None:
     assert state["status"] == "succeeded"
     assert state["layout_passed"] is True
     assert vlm.review.call_count == 0
+
+
+def test_v2_best_of_attempts_restores_prior_video_when_fix_regresses(tmp_path: Path) -> None:
+    good_code = """```python
+from manim import *
+
+class DemoScene(Scene):
+    def construct(self):
+        t = Text("Good v1")
+        self.play(Write(t))
+```"""
+    broken_code = """```python
+from manim import *
+
+class DemoScene(Scene):
+    def construct(self):
+        t = Text("Broken v2")
+        self.play(Write(t))
+```"""
+    llm = FakeLLMClient([(good_code, 100, 40), (broken_code, 120, 40)])
+
+    rendered_video = tmp_path / "GeneratedScene.mp4"
+
+    def fake_run(code: str, output_dir: Path, enable_layout_probe: bool = False) -> SandboxResult:
+        if "Good v1" in code:
+            rendered_video.write_bytes(b"good-mp4-bytes")
+            return SandboxResult(
+                success=True,
+                exit_code=0,
+                video_path=rendered_video,
+                duration_seconds=1.2,
+                layout_probe=LayoutProbeResult(passed=True, frames_checked=1, violations=[]),
+            )
+        rendered_video.unlink(missing_ok=True)
+        return SandboxResult(
+            success=False,
+            exit_code=1,
+            video_path=None,
+            duration_seconds=0.8,
+            error_summary="RuntimeError: broken fix",
+        )
+
+    runner = MagicMock()
+    runner.run.side_effect = fake_run
+
+    vlm = MagicMock()
+    vlm.review.return_value = VLMReviewResult(
+        passed=False,
+        score=6,
+        issues=["Minor spacing"],
+        fix_suggestion="Increase buff",
+        prompt_tokens=150,
+        completion_tokens=30,
+        formatted_feedback="VLM rejected (score=6/10): Minor spacing",
+    )
+
+    state = run_pipeline(
+        prompt="Show title",
+        output_dir=tmp_path,
+        runner=runner,
+        llm_client=llm,
+        vlm_reviewer=vlm,
+        max_retries=2,
+        enable_precheck=True,
+        enable_layout_probe=True,
+        enable_vlm_review=True,
+    )
+
+    assert state["status"] == "failed_max_retries"
+    assert state["last_vlm_score"] == 6
+    assert state["video_path"] == str(rendered_video)
+    assert rendered_video.read_bytes() == b"good-mp4-bytes"
+    assert "Good v1" in (tmp_path / "scene.py").read_text(encoding="utf-8")
+    assert not (tmp_path / ".best_scene.mp4").exists()

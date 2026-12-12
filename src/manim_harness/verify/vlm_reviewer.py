@@ -11,8 +11,9 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol
 
-import litellm
 from pydantic import BaseModel, Field
+
+from manim_harness.llm import ModelGateway, TransportRetryPolicy
 
 _VLM_SYSTEM_PROMPT = """You are a strict visual quality and pedagogy reviewer for Manim mathematical/algorithmic animations.
 
@@ -90,9 +91,6 @@ def build_multimodal_messages(
     ]
 
 
-from manim_harness.llm_retry import complete_with_retry
-
-
 class LiteLLMVLMClient:
     """OpenAI-compatible multimodal client (works with Alibaba Bailian qwen3.8-flash)."""
 
@@ -100,11 +98,13 @@ class LiteLLMVLMClient:
         self,
         model: str,
         api_key: str,
-        api_base: Optional[str] = None,
+        api_base: str | None = None,
         temperature: float = 0.1,
         max_api_retries: int = 3,
         retry_base_delay: float = 2.0,
         timeout: float = 120.0,
+        gateway: ModelGateway | None = None,
+        retry_policy: TransportRetryPolicy | None = None,
     ) -> None:
         self.model = model
         self.api_key = api_key
@@ -113,6 +113,16 @@ class LiteLLMVLMClient:
         self.max_api_retries = max_api_retries
         self.retry_base_delay = retry_base_delay
         self.timeout = timeout
+        if gateway is None:
+            default_policy = retry_policy or TransportRetryPolicy(
+                max_retries=max_api_retries,
+                base_delay=retry_base_delay,
+                timeout=timeout,
+            )
+            self.gateway = ModelGateway(vision_policy=default_policy)
+        else:
+            self.gateway = gateway
+        self.retry_policy = retry_policy
 
     def review_images(
         self,
@@ -121,20 +131,13 @@ class LiteLLMVLMClient:
         image_paths: list[Path],
     ) -> tuple[str, int, int]:
         messages = build_multimodal_messages(system_prompt, user_text, image_paths)
-        kwargs: dict[str, Any] = {
-            "model": self.model,
-            "messages": messages,
-            "api_key": self.api_key,
-            "temperature": self.temperature,
-            "timeout": self.timeout,
-        }
-        if self.api_base:
-            kwargs["api_base"] = self.api_base
-        return complete_with_retry(
-            litellm.completion,
-            kwargs,
-            max_retries=self.max_api_retries,
-            base_delay=self.retry_base_delay,
+        return self.gateway.vision(
+            messages,
+            self.model,
+            api_key=self.api_key,
+            api_base=self.api_base,
+            temperature=self.temperature,
+            policy=self.retry_policy,
         )
 
 
@@ -425,6 +428,7 @@ class VLMVisualReviewer:
         sandbox_image: str = "manim-harness-sandbox:latest",
         client: Optional[VLMClient] = None,
         keyframe_extractor: Optional[Callable[[Path, Path, int], list[Path]]] = None,
+        gateway: Optional[ModelGateway] = None,
     ) -> None:
         self.model = model
         self.api_key = api_key
@@ -434,6 +438,7 @@ class VLMVisualReviewer:
         self.sandbox_image = sandbox_image
         self._client = client
         self._extractor = keyframe_extractor
+        self._gateway = gateway
 
     def _get_client(self) -> Optional[VLMClient]:
         if self._client is not None:
@@ -444,6 +449,7 @@ class VLMVisualReviewer:
             model=self.model,
             api_key=self.api_key,
             api_base=self.api_base,
+            gateway=self._gateway,
         )
 
     def review(

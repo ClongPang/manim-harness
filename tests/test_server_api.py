@@ -179,3 +179,124 @@ def test_server_endpoints_and_sse_streaming(tmp_path: Path) -> None:
     listed = client2.get("/api/jobs").json()["jobs"]
     assert any(j["job_id"] == job_id and j["status"] == "succeeded" for j in listed)
     assert client2.get(f"/api/jobs/{job_id}/subtitles.vtt").status_code == 200
+
+
+def test_server_sqlite_persistence_restart_replay_and_retry(tmp_path: Path) -> None:
+    import sqlite3
+
+    runner = MagicMock()
+    runner.is_docker_available.return_value = (True, "Docker ready")
+    runner.image_exists.return_value = True
+    runner.config.image = "manim-harness-sandbox:latest"
+
+    vlm = MagicMock()
+    vlm.model = "openai/qwen3.8-flash"
+    mem = DualChannelMemoryBank(tmp_path / "mem.db")
+
+    def fake_pipeline(**kwargs):
+        out_dir = kwargs["output_dir"]
+        on_event = kwargs.get("on_event")
+        if on_event:
+            on_event({"type": "node_update", "node": "render", "attempt": 1, "status": "succeeded"})
+        mp4 = out_dir / "GeneratedScene.mp4"
+        mp4.write_bytes(b"mp4-" + kwargs["prompt"].encode("utf-8"))
+        return {
+            "status": "succeeded",
+            "attempt": 1,
+            "last_vlm_score": 9,
+            "video_path": str(mp4),
+            "total_prompt_tokens": 20,
+            "total_completion_tokens": 30,
+            "last_error": "",
+        }
+
+    def fake_concat(paths: list[Path], out: Path) -> Path:
+        out.write_bytes(b"".join(p.read_bytes() for p in paths))
+        return out
+
+    output_base = tmp_path / "studio_sql"
+    app1 = create_app(
+        output_base=output_base,
+        runner=runner,
+        llm_client=FakeLLM(),
+        vlm_reviewer=vlm,
+        memory_bank=mem,
+        pipeline_fn=fake_pipeline,
+        concat_fn=fake_concat,
+        default_model="deepseek/deepseek-flash",
+    )
+    c1 = TestClient(app1)
+    resp = c1.post("/api/jobs", json={"prompt": "Explain Attention", "num_scenes": 1, "variant": "v3"})
+    assert resp.status_code == 202
+    job_id = resp.json()["job_id"]
+    with c1.stream("GET", f"/api/jobs/{job_id}/events") as sse1:
+        list(sse1.iter_lines())
+
+    assert (output_base / "jobs.db").is_file()
+
+    # Simulate restart: events are replayed from SQLite job_events
+    app2 = create_app(
+        output_base=output_base,
+        runner=runner,
+        llm_client=FakeLLM(),
+        vlm_reviewer=vlm,
+        memory_bank=mem,
+        pipeline_fn=fake_pipeline,
+        concat_fn=fake_concat,
+        default_model="deepseek/deepseek-flash",
+    )
+    c2 = TestClient(app2)
+    replayed = []
+    with c2.stream("GET", f"/api/jobs/{job_id}/events") as sse2:
+        for line in sse2.iter_lines():
+            if line.startswith("data: "):
+                replayed.append(json.loads(line[6:]))
+    replayed_types = [e["type"] for e in replayed]
+    assert "node_update" in replayed_types
+    assert "job_completed" in replayed_types
+
+    # Simulate an interrupted running job and retry it via POST /api/jobs/{id}/retry
+    with sqlite3.connect(output_base / "jobs.db") as conn:
+        conn.execute(
+            """
+            INSERT INTO jobs (
+                job_id, prompt, variant, num_scenes, max_concurrency, max_retries,
+                model, output_dir, status, created_at, updated_at, planned_scenes_json, result_json, error
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', NULL, '')
+            """,
+            (
+                "stale123",
+                "Interrupted task",
+                "v3",
+                1,
+                1,
+                2,
+                "deepseek/deepseek-flash",
+                str(output_base / "job_stale123"),
+                "running",
+                100.0,
+                100.0,
+            ),
+        )
+
+    app3 = create_app(
+        output_base=output_base,
+        runner=runner,
+        llm_client=FakeLLM(),
+        vlm_reviewer=vlm,
+        memory_bank=mem,
+        pipeline_fn=fake_pipeline,
+        concat_fn=fake_concat,
+        default_model="deepseek/deepseek-flash",
+    )
+    c3 = TestClient(app3)
+    assert c3.get("/api/jobs/stale123").json()["status"] == "interrupted"
+
+    retry_resp = c3.post("/api/jobs/stale123/retry")
+    assert retry_resp.status_code == 202
+    retry_data = retry_resp.json()
+    assert retry_data["retried_from"] == "stale123"
+    new_id = retry_data["job_id"]
+    with c3.stream("GET", f"/api/jobs/{new_id}/events") as sse3:
+        list(sse3.iter_lines())
+    assert c3.get(f"/api/jobs/{new_id}").json()["status"] == "succeeded"

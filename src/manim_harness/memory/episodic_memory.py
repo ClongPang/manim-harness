@@ -2,343 +2,49 @@
 
 from __future__ import annotations
 
-import ast
-import math
-import re
+import json
 import sqlite3
-from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
-
-_TOKEN_RE = re.compile(r"[a-z0-9_]{2,}")
-_CJK_SEQ_RE = re.compile(r"[\u4e00-\u9fff]+")
-
-_CJK_STOPWORDS = frozenset(
-    {
-        "的", "了", "和", "与", "在", "用", "将", "把", "是", "对", "中", "上", "下",
-        "动画", "演示", "讲解", "展示", "一个", "过程", "实现", "绘制", "可视化",
-    }
+from manim_harness.memory.distill import (
+    distill_lessons_with_llm,
+    extract_lessons_from_trace,
 )
-
-_STOPWORDS = frozenset(
-    {
-        "an",
-        "and",
-        "animate",
-        "animation",
-        "are",
-        "as",
-        "at",
-        "be",
-        "by",
-        "create",
-        "demonstrate",
-        "draw",
-        "for",
-        "from",
-        "illustrate",
-        "in",
-        "into",
-        "is",
-        "it",
-        "of",
-        "on",
-        "or",
-        "plot",
-        "render",
-        "scene",
-        "show",
-        "step",
-        "that",
-        "the",
-        "this",
-        "to",
-        "using",
-        "visualize",
-        "with",
-    }
+from manim_harness.memory.models import (
+    Embedder,
+    LiteLLMEmbedder,
+    MemoryEntry,
+    RetrievedMemories,
 )
-
-_BOILERPLATE_PREFIXES = (
-    "vlm visual review rejected",
-    "deterministic geometry layout probe detected",
-    "ast static precheck found",
+from manim_harness.memory.text_features import (
+    _compact_snippet,
+    _cosine_similarity,
+    _safe_fts_query,
+    _tokenize_with_bigrams,
 )
-
-_EXCEPTION_LINE_RE = re.compile(
-    r"\b([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Warning)|SyntaxError|IndentationError)\s*:"
-)
-_NOISE_PATH_MARKERS = ("partial_movie_files", "_probe_wrapper", "_wrapper", ".mp4")
-
-
-class MemoryEntry(BaseModel):
-    """Single episodic memory item stored in M+ or M-."""
-
-    id: int
-    channel: Literal["positive", "negative"]
-    topic: str
-    error_type: str = ""
-    rule_or_pattern: str
-    code_snippet: str = ""
-    score: int = 8
-    hits: int = 0
-    created_at: str
-
-
-class RetrievedMemories(BaseModel):
-    """Top-K retrieved positive references and negative pitfalls."""
-
-    positives: list[MemoryEntry] = Field(default_factory=list)
-    negatives: list[MemoryEntry] = Field(default_factory=list)
-    formatted_context: str = ""
-
-
-def _extract_terms(text: str) -> list[str]:
-    terms: list[str] = [t for t in _TOKEN_RE.findall(text.lower()) if t not in _STOPWORDS]
-    for run in _CJK_SEQ_RE.findall(text):
-        if len(run) == 1:
-            if run not in _CJK_STOPWORDS:
-                terms.append(run)
-            continue
-        for idx in range(len(run) - 1):
-            gram = run[idx : idx + 2]
-            if gram not in _CJK_STOPWORDS:
-                terms.append(gram)
-    return terms
-
-
-def _tokenize_with_bigrams(text: str) -> Counter[str]:
-    terms = _extract_terms(text)
-    counts: Counter[str] = Counter(terms)
-    ascii_tokens = [t for t in _TOKEN_RE.findall(text.lower()) if t not in _STOPWORDS]
-    for idx in range(len(ascii_tokens) - 1):
-        counts[f"{ascii_tokens[idx]}_{ascii_tokens[idx + 1]}"] += 1
-    return counts
-
-
-def _cosine_similarity(vec_a: Counter[str], vec_b: Counter[str]) -> float:
-    if not vec_a or not vec_b:
-        return 0.0
-    common = set(vec_a.keys()) & set(vec_b.keys())
-    if not common:
-        return 0.0
-    dot = sum(vec_a[k] * vec_b[k] for k in common)
-    norm_a = math.sqrt(sum(v * v for v in vec_a.values()))
-    norm_b = math.sqrt(sum(v * v for v in vec_b.values()))
-    if norm_a == 0.0 or norm_b == 0.0:
-        return 0.0
-    return dot / (norm_a * norm_b)
-
-
-def _safe_fts_query(query: str) -> str:
-    tokens = []
-    seen: set[str] = set()
-    for tok in _extract_terms(query):
-        if tok not in seen:
-            seen.add(tok)
-            tokens.append(f'"{tok}"')
-        if len(tokens) >= 16:
-            break
-    return " OR ".join(tokens)
-
-
-def _summarize_manim_apis(code: str) -> list[str]:
-    """Extract distinctive Manim classes/calls from Python source via AST."""
-    try:
-        tree = ast.parse(code)
-    except SyntaxError:
-        return []
-    found: list[str] = []
-    seen: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            name = node.func.id
-            if name and name[0].isupper() and name not in seen:
-                seen.add(name)
-                found.append(name)
-    return found[:8]
-
-
-_LAYOUT_PRIORITY_MARKERS = (
-    ".next_to",
-    ".to_edge",
-    ".to_corner",
-    ".arrange",
-    ".shift",
-    ".move_to",
-    ".align_to",
-    "Axes",
-    "NumberPlane",
-    "ThreeDAxes",
-    "VGroup",
-    "ValueTracker",
-    "always_redraw",
-    "MathTex",
-    "Transform",
-    "set_camera_orientation",
-    "add_fixed_in_frame_mobjects",
-)
-
-
-def _compact_snippet(code: str, max_lines: int = 14, max_chars: int = 520) -> str:
-    all_lines = code.splitlines()
-    body_lines: list[str] = []
-    try:
-        tree = ast.parse(code)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) and node.name == "construct" and node.body:
-                start = node.body[0].lineno - 1
-                end = getattr(node, "end_lineno", len(all_lines))
-                body_lines = [ln.strip() for ln in all_lines[start:end] if ln.strip()]
-                break
-    except SyntaxError:
-        pass
-
-    if not body_lines:
-        body_lines = [
-            ln.strip()
-            for ln in all_lines
-            if ln.strip()
-            and not ln.lstrip().startswith(("from manim", "import ", "class ", "def construct"))
-        ]
-
-    prioritized = [
-        ln for ln in body_lines if any(marker in ln for marker in _LAYOUT_PRIORITY_MARKERS)
-    ]
-    chosen = prioritized[:max_lines] if len(prioritized) >= 4 else body_lines[:max_lines]
-    joined = "\n".join(chosen)
-    if len(joined) > max_chars:
-        return joined[: max_chars - 3] + "..."
-    return joined
-
-
-def _extract_concrete_lines(err: str) -> list[str]:
-    concrete: list[str] = []
-    for raw_line in err.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        lower = line.lower()
-        if any(lower.startswith(prefix) for prefix in _BOILERPLATE_PREFIXES):
-            continue
-        if line.startswith("- "):
-            concrete.append(line[2:].strip())
-        elif lower.startswith("fix suggestion:") or lower.startswith("fix:"):
-            concrete.append(line)
-        else:
-            concrete.append(line)
-    return concrete
-
-
-def _summarize_failure_lesson(step: dict[str, Any]) -> tuple[str, str]:
-    """Classify a failed step into (error_type, concise signal-only lesson)."""
-    stage = str(step.get("stage", "render"))
-    err = str(step.get("error_summary", "") or "").strip()
-    if not err:
-        return "", ""
-
-    if stage == "precheck":
-        lines = _extract_concrete_lines(err)
-        if not lines:
-            return "", ""
-        summary = " | ".join(lines[:2])[:320]
-        return "PRECHECK", summary
-
-    if stage == "vlm_review":
-        lines = _extract_concrete_lines(err)
-        if not lines:
-            return "", ""
-        summary = " | ".join(lines[:3])[:320]
-        return "VLM_VISUAL", summary
-
-    if step.get("layout_passed") is False:
-        lines = _extract_concrete_lines(err)
-        if not lines:
-            return "", ""
-        summary = " | ".join(lines[:2])[:320]
-        if "OUT_OF_BOUNDS" in err and "TEXT_OVERLAP" not in err:
-            return "LAYOUT_OOB", summary
-        return "LAYOUT_OVERLAP", summary
-
-    # RENDER_ERROR: strip Manim progress/path noise and keep the real Python exception.
-    clean_lines: list[str] = []
-    for raw_line in err.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        if any(marker in line for marker in _NOISE_PATH_MARKERS):
-            continue
-        if "%|" in line or line.startswith("INFO ") or line.startswith("Animation "):
-            continue
-        if line.startswith("[") and "] INFO" in line:
-            continue
-        clean_lines.append(line)
-
-    if not clean_lines:
-        return "", ""
-
-    exc_lines = [line for line in clean_lines if _EXCEPTION_LINE_RE.search(line)]
-    if exc_lines:
-        chosen = exc_lines[-1][:320]
-        return "RENDER_ERROR", chosen
-
-    # If remaining lines look purely like file-system path fragments, drop them.
-    last_line = clean_lines[-1]
-    if "/" in last_line and " " not in last_line:
-        return "", ""
-    return "RENDER_ERROR", " | ".join(clean_lines[-2:])[:320]
-
-
-def extract_lessons_from_trace(
-    prompt: str,
-    history: list[dict[str, Any]],
-    final_code: str,
-    final_vlm_score: Optional[int],
-    status: str,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Deterministically extract M+ positive patterns and M- pitfalls from a completed run."""
-    positives: list[dict[str, Any]] = []
-    negatives: list[dict[str, Any]] = []
-    topic = " ".join(prompt.strip().split())[:140]
-
-    if status == "succeeded" and (final_vlm_score is None or final_vlm_score >= 8):
-        apis = _summarize_manim_apis(final_code)
-        api_desc = ", ".join(apis) if apis else "clean Scene layout"
-        positives.append(
-            {
-                "topic": topic,
-                "pattern": f"Verified layout & visual design using [{api_desc}] for: {topic}",
-                "code_snippet": _compact_snippet(final_code),
-                "score": final_vlm_score if final_vlm_score is not None else 8,
-            }
-        )
-
-    for step in history:
-        if step.get("success") is False:
-            error_type, lesson = _summarize_failure_lesson(step)
-            if error_type and lesson:
-                negatives.append(
-                    {
-                        "topic": topic,
-                        "error_type": error_type,
-                        "lesson": lesson,
-                        "code_snippet": "",
-                    }
-                )
-
-    return positives, negatives
+from manim_harness.memory.vector_index import FaissVectorIndex, VectorIndex
 
 
 class DualChannelMemoryBank:
-    """SQLite WAL + FTS5 persistent store for M+ (success) and M- (pitfall) memories."""
+    """SQLite WAL + FTS5 + VectorIndex persistent store for M+ (success) and M- (pitfall) memories."""
 
-    def __init__(self, db_path: Path = Path("data/episodic_memory.db")) -> None:
+    def __init__(
+        self,
+        db_path: Path = Path("data/episodic_memory.db"),
+        embedder: Embedder | None = None,
+        vector_index: VectorIndex | None = None,
+    ) -> None:
         self.db_path = db_path
+        self.embedder = embedder
+        self.index_path = self.db_path.with_suffix(".faiss")
+        self._vector_index: VectorIndex = (
+            vector_index if vector_index is not None else FaissVectorIndex(self.index_path)
+        )
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
+        self._load_or_rebuild_index()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10.0)
@@ -359,6 +65,9 @@ class DualChannelMemoryBank:
                     code_snippet TEXT NOT NULL DEFAULT '',
                     score INTEGER NOT NULL DEFAULT 8,
                     hits INTEGER NOT NULL DEFAULT 0,
+                    embedding TEXT NOT NULL DEFAULT '',
+                    used_success INTEGER NOT NULL DEFAULT 0,
+                    used_fail INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
 
@@ -388,6 +97,35 @@ class DualChannelMemoryBank:
                 END;
                 """
             )
+            cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(memories)").fetchall()
+            }
+            for col_name, col_def in (
+                ("embedding", "TEXT NOT NULL DEFAULT ''"),
+                ("used_success", "INTEGER NOT NULL DEFAULT 0"),
+                ("used_fail", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if col_name not in cols:
+                    conn.execute(f"ALTER TABLE memories ADD COLUMN {col_name} {col_def}")
+
+    def _load_or_rebuild_index(self) -> None:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, embedding FROM memories WHERE embedding != '' ORDER BY id ASC"
+            ).fetchall()
+        self._vector_index.load_or_rebuild(
+            [(int(r["id"]), str(r["embedding"])) for r in rows]
+        )
+
+    def _compute_embedding(self, text: str) -> list[float] | None:
+        if self.embedder is None:
+            return None
+        try:
+            vec = self.embedder(text)
+            return vec if vec else None
+        except Exception:  # noqa: BLE001
+            return None
 
     def add_positive(
         self,
@@ -397,7 +135,7 @@ class DualChannelMemoryBank:
         score: int = 8,
     ) -> int:
         """Insert a positive reference pattern into M+ (deduplicating exact matches)."""
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         with self._connect() as conn:
             existing = conn.execute(
                 """
@@ -408,14 +146,19 @@ class DualChannelMemoryBank:
             ).fetchone()
             if existing is not None:
                 return int(existing["id"])
+            vec = self._compute_embedding(f"{topic}\n{pattern}")
+            emb_json = json.dumps(vec) if vec else ""
             cur = conn.execute(
                 """
-                INSERT INTO memories (channel, topic, error_type, rule_or_pattern, code_snippet, score, hits, created_at)
-                VALUES ('positive', ?, '', ?, ?, ?, 0, ?)
+                INSERT INTO memories (channel, topic, error_type, rule_or_pattern, code_snippet, score, hits, embedding, used_success, used_fail, created_at)
+                VALUES ('positive', ?, '', ?, ?, ?, 0, ?, 0, 0, ?)
                 """,
-                (topic, pattern, code_snippet, score, now),
+                (topic, pattern, code_snippet, score, emb_json, now),
             )
-            return int(cur.lastrowid)
+            row_id = int(cur.lastrowid)
+        if vec:
+            self._vector_index.add(row_id, vec)
+        return row_id
 
     def add_negative(
         self,
@@ -425,7 +168,7 @@ class DualChannelMemoryBank:
         code_snippet: str = "",
     ) -> int:
         """Insert a failure pitfall lesson into M- (deduplicating exact matches)."""
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         with self._connect() as conn:
             existing = conn.execute(
                 """
@@ -436,14 +179,31 @@ class DualChannelMemoryBank:
             ).fetchone()
             if existing is not None:
                 return int(existing["id"])
+            vec = self._compute_embedding(f"{topic}\n{error_type}: {lesson}")
+            emb_json = json.dumps(vec) if vec else ""
             cur = conn.execute(
                 """
-                INSERT INTO memories (channel, topic, error_type, rule_or_pattern, code_snippet, score, hits, created_at)
-                VALUES ('negative', ?, ?, ?, ?, 8, 0, ?)
+                INSERT INTO memories (channel, topic, error_type, rule_or_pattern, code_snippet, score, hits, embedding, used_success, used_fail, created_at)
+                VALUES ('negative', ?, ?, ?, ?, 8, 0, ?, 0, 0, ?)
                 """,
-                (topic, error_type, lesson, code_snippet, now),
+                (topic, error_type, lesson, code_snippet, emb_json, now),
             )
-            return int(cur.lastrowid)
+            row_id = int(cur.lastrowid)
+        if vec:
+            self._vector_index.add(row_id, vec)
+        return row_id
+
+    def record_outcome(self, entry_ids: list[int], succeeded: bool) -> None:
+        """Record online utility feedback for retrieved memories after a run finishes."""
+        if not entry_ids:
+            return
+        col = "used_success" if succeeded else "used_fail"
+        placeholders = ",".join("?" for _ in entry_ids)
+        with self._connect() as conn:
+            conn.execute(
+                f"UPDATE memories SET {col} = {col} + 1 WHERE id IN ({placeholders})",
+                entry_ids,
+            )
 
     def _row_to_entry(self, row: sqlite3.Row) -> MemoryEntry:
         return MemoryEntry(
@@ -455,6 +215,8 @@ class DualChannelMemoryBank:
             code_snippet=row["code_snippet"],
             score=int(row["score"]),
             hits=int(row["hits"]),
+            used_success=int(row["used_success"]),
+            used_fail=int(row["used_fail"]),
             created_at=row["created_at"],
         )
 
@@ -495,20 +257,29 @@ class DualChannelMemoryBank:
             except sqlite3.OperationalError:
                 bm25_scores = {}
 
+        vector_scores: dict[int, float] = {}
+        if self.embedder is not None:
+            q_vec = self._compute_embedding(query)
+            if q_vec:
+                vector_scores = self._vector_index.search(q_vec, top_k=top_k)
+
         query_vec = _tokenize_with_bigrams(query)
         scored: list[tuple[float, float, MemoryEntry]] = []
         for row in rows:
             entry = self._row_to_entry(row)
-            doc_text = f"{entry.topic} {entry.error_type} {entry.rule_or_pattern}"
-            cos = _cosine_similarity(query_vec, _tokenize_with_bigrams(doc_text))
             bm25 = bm25_scores.get(entry.id, 0.0)
-            # In tiny DBs FTS5 IDF collapses toward 0; fall back to cosine similarity when bm25 <= 0.05.
-            relevance = (0.60 * bm25 + 0.40 * cos) if bm25 > 0.05 else cos
+            if entry.id in vector_scores:
+                sem = max(0.0, vector_scores[entry.id])
+                relevance = (0.70 * sem + 0.30 * bm25) if bm25 > 0.05 else sem
+            else:
+                doc_text = f"{entry.topic} {entry.error_type} {entry.rule_or_pattern}"
+                cos = _cosine_similarity(query_vec, _tokenize_with_bigrams(doc_text))
+                # In tiny DBs FTS5 IDF collapses toward 0; fall back to cosine similarity when bm25 <= 0.05.
+                relevance = (0.60 * bm25 + 0.40 * cos) if bm25 > 0.05 else cos
             if relevance < min_relevance:
                 continue
-            quality_prior = 0.7 * (min(10, max(1, entry.score)) / 10.0) + 0.3 * (
-                min(10, entry.hits) / 10.0
-            )
+            utility = (entry.used_success + 1.0) / (entry.used_success + entry.used_fail + 2.0)
+            quality_prior = 0.5 * (min(10, max(1, entry.score)) / 10.0) + 0.5 * utility
             blended = 0.90 * relevance + 0.10 * quality_prior
             scored.append((blended, relevance, entry))
 
@@ -564,7 +335,7 @@ class DualChannelMemoryBank:
 
     def list_entries(
         self,
-        channel: Optional[Literal["positive", "negative"]] = None,
+        channel: Literal["positive", "negative"] | None = None,
         limit: int = 20,
     ) -> list[MemoryEntry]:
         """List stored memories ordered by most hits then recency."""
@@ -608,10 +379,11 @@ class DualChannelMemoryBank:
             "negative_count": neg_count,
             "total_count": pos_count + neg_count,
             "total_hits": total_hits,
+            "faiss_indexed_count": self._vector_index.count(),
         }
 
     def prune_stale(self, max_per_channel: int = 200) -> int:
-        """Keep at most `max_per_channel` entries per channel, removing lowest-hit oldest ones."""
+        """Keep at most `max_per_channel` entries per channel, preferring higher utility and score."""
         removed = 0
         with self._connect() as conn:
             for channel in ("positive", "negative"):
@@ -619,7 +391,9 @@ class DualChannelMemoryBank:
                     """
                     SELECT id FROM memories
                     WHERE channel = ?
-                    ORDER BY hits DESC, score DESC, id DESC
+                    ORDER BY (CAST(used_success + 1 AS REAL) / (used_success + used_fail + 2)) DESC,
+                             score DESC,
+                             id DESC
                     """,
                     (channel,),
                 ).fetchall()
@@ -631,9 +405,26 @@ class DualChannelMemoryBank:
                         to_delete,
                     )
                     removed += len(to_delete)
+        if removed:
+            self._load_or_rebuild_index()
         return removed
 
     def clear(self) -> None:
         """Delete all entries from the episodic memory bank."""
         with self._connect() as conn:
             conn.execute("DELETE FROM memories")
+        self._vector_index.clear()
+
+
+__all__ = [
+    "DualChannelMemoryBank",
+    "Embedder",
+    "FaissVectorIndex",
+    "LiteLLMEmbedder",
+    "MemoryEntry",
+    "RetrievedMemories",
+    "VectorIndex",
+    "_compact_snippet",
+    "distill_lessons_with_llm",
+    "extract_lessons_from_trace",
+]

@@ -3,22 +3,24 @@
 from __future__ import annotations
 
 import json
-import threading
-import time
-import uuid
-from dataclasses import dataclass, field
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Iterator, Literal, Optional
+from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field
 
-from manim_harness.agent.graph import LLMClient
+from manim_harness.agent.graph import LiteLLMClient, LLMClient
 from manim_harness.config import load_settings
-from manim_harness.memory.episodic_memory import DualChannelMemoryBank
-from manim_harness.pipeline.multi_scene import MultiSceneResult, run_multi_scene
+from manim_harness.memory.episodic_memory import DualChannelMemoryBank, LiteLLMEmbedder
 from manim_harness.sandbox.docker_runner import DockerSandboxRunner, SandboxConfig
+from manim_harness.server.manager import JobManager
+from manim_harness.server.models import CreateJobRequest, JobRecord
+from manim_harness.server.serializers import (
+    resolve_subtitles_file,
+    serialize_job,
+    serialize_job_list_item,
+)
 from manim_harness.verify.vlm_reviewer import VLMVisualReviewer
 
 _STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
@@ -31,379 +33,23 @@ _FAVICON_SVG = (
     '<polygon points="24,18 48,32 24,46" fill="#ffffff"/>'
     "</svg>"
 )
-_TERMINAL_STATUSES = {"succeeded", "partial", "failed", "error", "cancelled", "interrupted"}
-
-
-class CreateJobRequest(BaseModel):
-    """Request payload for submitting an async multi-scene animation job."""
-
-    prompt: str = Field(..., min_length=3, description="Animation topic or description.")
-    num_scenes: int = Field(default=1, ge=1, le=4)
-    max_concurrency: int = Field(default=2, ge=1, le=4)
-    max_retries: int = Field(default=3, ge=1, le=5)
-    variant: Literal["v0", "v1", "v2", "v3"] = "v3"
-    model: Optional[str] = None
-    enable_narration: bool = False
-    tts_voice: Optional[str] = None
-
-
-@dataclass
-class JobRecord:
-    """In-memory and disk-backed state for a background multi-scene job."""
-
-    job_id: str
-    prompt: str
-    variant: str
-    num_scenes: int
-    max_concurrency: int
-    max_retries: int
-    model: str
-    output_dir: Path
-    status: str = "queued"
-    created_at: float = field(default_factory=time.time)
-    events: list[dict[str, Any]] = field(default_factory=list)
-    planned_scenes: list[dict[str, Any]] = field(default_factory=list)
-    result: Optional[MultiSceneResult] = None
-    error: str = ""
-    cond: threading.Condition = field(default_factory=threading.Condition)
-    cancelled: threading.Event = field(default_factory=threading.Event)
-
-
-class JobManager:
-    """Thread-safe registry managing async animation jobs, persistence, and SSE streams."""
-
-    def __init__(self, output_base: Path, max_active_jobs: int = 2) -> None:
-        self.output_base = output_base
-        self._lock = threading.Lock()
-        self._jobs: dict[str, JobRecord] = {}
-        self._order: list[str] = []
-        self._job_semaphore = threading.BoundedSemaphore(max(1, max_active_jobs))
-        self._load_persisted_jobs()
-
-    def _persist(self, rec: JobRecord) -> None:
-        with rec.cond:
-            payload = {
-                "job_id": rec.job_id,
-                "prompt": rec.prompt,
-                "variant": rec.variant,
-                "num_scenes": rec.num_scenes,
-                "max_concurrency": rec.max_concurrency,
-                "max_retries": rec.max_retries,
-                "model": rec.model,
-                "status": rec.status,
-                "created_at": rec.created_at,
-                "error": rec.error,
-                "planned_scenes": list(rec.planned_scenes),
-                "result": rec.result.model_dump() if rec.result is not None else None,
-            }
-        rec.output_dir.mkdir(parents=True, exist_ok=True)
-        (rec.output_dir / "job_meta.json").write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
-
-    def _load_persisted_jobs(self) -> None:
-        if not self.output_base.exists():
-            return
-        loaded: list[JobRecord] = []
-        for meta_path in self.output_base.glob("job_*/job_meta.json"):
-            try:
-                data = json.loads(meta_path.read_text(encoding="utf-8"))
-                raw_status = str(data.get("status", "unknown"))
-                if raw_status in {"queued", "running"}:
-                    raw_status = "interrupted"
-                raw_result = data.get("result")
-                parsed_result = (
-                    MultiSceneResult.model_validate(raw_result)
-                    if isinstance(raw_result, dict)
-                    else None
-                )
-                loaded.append(
-                    JobRecord(
-                        job_id=str(data["job_id"]),
-                        prompt=str(data.get("prompt", "")),
-                        variant=str(data.get("variant", "v3")),
-                        num_scenes=int(data.get("num_scenes", 1)),
-                        max_concurrency=int(data.get("max_concurrency", 2)),
-                        max_retries=int(data.get("max_retries", 3)),
-                        model=str(data.get("model", "")),
-                        output_dir=meta_path.parent,
-                        status=raw_status,
-                        created_at=float(data.get("created_at", meta_path.stat().st_mtime)),
-                        planned_scenes=list(data.get("planned_scenes", [])),
-                        result=parsed_result,
-                        error=str(data.get("error", "") or ""),
-                    )
-                )
-            except Exception:  # noqa: BLE001
-                continue
-
-        loaded.sort(key=lambda r: r.created_at)
-        with self._lock:
-            for rec in loaded:
-                self._jobs[rec.job_id] = rec
-                self._order.append(rec.job_id)
-
-    def get(self, job_id: str) -> Optional[JobRecord]:
-        with self._lock:
-            return self._jobs.get(job_id)
-
-    def list_jobs(self, limit: int = 20) -> list[JobRecord]:
-        with self._lock:
-            ids = list(reversed(self._order[-limit:]))
-            return [self._jobs[jid] for jid in ids if jid in self._jobs]
-
-    def publish(self, job_id: str, event: dict[str, Any]) -> None:
-        rec = self.get(job_id)
-        if rec is None:
-            return
-        payload = {"ts": round(time.time(), 3), **event}
-        with rec.cond:
-            if payload.get("type") == "scenes_planned":
-                rec.planned_scenes = list(payload.get("scenes", []))
-            rec.events.append(payload)
-            rec.cond.notify_all()
-
-    def cancel(self, job_id: str) -> Optional[str]:
-        rec = self.get(job_id)
-        if rec is None:
-            return None
-        with rec.cond:
-            if rec.status in _TERMINAL_STATUSES:
-                return rec.status
-            rec.cancelled.set()
-            if rec.status == "queued":
-                rec.status = "cancelled"
-            status_now = rec.status
-            rec.cond.notify_all()
-        self._persist(rec)
-        self.publish(job_id, {"type": "job_cancelled", "job_id": job_id, "status": status_now})
-        return status_now
-
-    def iter_events(self, job_id: str) -> Iterator[str]:
-        rec = self.get(job_id)
-        if rec is None:
-            return
-        idx = 0
-        while True:
-            batch: list[dict[str, Any]] = []
-            done = False
-            with rec.cond:
-                while idx >= len(rec.events) and rec.status not in _TERMINAL_STATUSES:
-                    notified = rec.cond.wait(timeout=15.0)
-                    if not notified and idx >= len(rec.events) and rec.status not in _TERMINAL_STATUSES:
-                        yield ": keepalive\n\n"
-                if idx < len(rec.events):
-                    batch = list(rec.events[idx:])
-                    idx += len(batch)
-                done = (idx >= len(rec.events)) and (rec.status in _TERMINAL_STATUSES)
-
-            for ev in batch:
-                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
-            if done:
-                break
-
-    def submit(
-        self,
-        *,
-        req: CreateJobRequest,
-        runner: DockerSandboxRunner,
-        llm_client: Optional[LLMClient],
-        vlm_reviewer: Optional[VLMVisualReviewer],
-        memory_bank: Optional[DualChannelMemoryBank],
-        model: str,
-        memory_top_k_pos: int,
-        memory_top_k_neg: int,
-        memory_min_relevance: float,
-        pipeline_fn: Optional[Callable[..., dict[str, Any]]] = None,
-        concat_fn: Optional[Callable[[list[Path], Path], Optional[Path]]] = None,
-    ) -> JobRecord:
-        job_id = uuid.uuid4().hex[:10]
-        job_dir = self.output_base / f"job_{job_id}"
-        rec = JobRecord(
-            job_id=job_id,
-            prompt=req.prompt,
-            variant=req.variant,
-            num_scenes=req.num_scenes,
-            max_concurrency=req.max_concurrency,
-            max_retries=req.max_retries,
-            model=model,
-            output_dir=job_dir,
-        )
-        with self._lock:
-            self._jobs[job_id] = rec
-            self._order.append(job_id)
-        self._persist(rec)
-
-        def _worker() -> None:
-            with self._job_semaphore:
-                if rec.cancelled.is_set():
-                    cancel_ev = {
-                        "ts": round(time.time(), 3),
-                        "type": "job_failed",
-                        "job_id": job_id,
-                        "error": "Cancelled before start",
-                    }
-                    with rec.cond:
-                        rec.events.append(cancel_ev)
-                        rec.status = "cancelled"
-                        rec.cond.notify_all()
-                    self._persist(rec)
-                    return
-
-                with rec.cond:
-                    rec.status = "running"
-                    rec.cond.notify_all()
-                self._persist(rec)
-
-                try:
-                    res = run_multi_scene(
-                        job_id=job_id,
-                        prompt=req.prompt,
-                        output_dir=job_dir,
-                        runner=runner,
-                        llm_client=llm_client,
-                        vlm_reviewer=vlm_reviewer,
-                        memory_bank=memory_bank,
-                        model=model,
-                        num_scenes=req.num_scenes,
-                        max_concurrency=req.max_concurrency,
-                        max_retries=req.max_retries,
-                        variant=req.variant,
-                        memory_top_k_pos=memory_top_k_pos,
-                        memory_top_k_neg=memory_top_k_neg,
-                        memory_min_relevance=memory_min_relevance,
-                        on_event=lambda ev: self.publish(job_id, ev),
-                        pipeline_fn=pipeline_fn,
-                        concat_fn=concat_fn,
-                        enable_narration=req.enable_narration,
-                        tts_voice=req.tts_voice,
-                        cancel_event=rec.cancelled,
-                    )
-                    has_subtitles = bool(res.subtitles_path) or (job_dir / "subtitles.vtt").is_file()
-                    completed_ev = {
-                        "ts": round(time.time(), 3),
-                        "type": "job_completed",
-                        "job_id": job_id,
-                        "status": res.status,
-                        "final_video_url": f"/api/jobs/{job_id}/video"
-                        if res.final_video_path
-                        else None,
-                        "subtitles_url": f"/api/jobs/{job_id}/subtitles.vtt"
-                        if has_subtitles
-                        else None,
-                        "elapsed_seconds": res.elapsed_seconds,
-                        "total_prompt_tokens": res.total_prompt_tokens,
-                        "total_completion_tokens": res.total_completion_tokens,
-                        "scenes": [
-                            {
-                                **s.model_dump(),
-                                "video_url": f"/api/jobs/{job_id}/scenes/{s.index}/video"
-                                if s.video_path
-                                else None,
-                                "keyframe_urls": [
-                                    f"/api/jobs/{job_id}/scenes/{s.index}/keyframes/{kf}"
-                                    for kf in s.keyframes
-                                ],
-                            }
-                            for s in res.scenes
-                        ],
-                    }
-                    with rec.cond:
-                        rec.result = res
-                        rec.events.append(completed_ev)
-                        rec.status = res.status
-                        rec.cond.notify_all()
-                    self._persist(rec)
-                except Exception as exc:  # noqa: BLE001
-                    err_msg = f"{type(exc).__name__}: {exc}"
-                    fail_ev = {
-                        "ts": round(time.time(), 3),
-                        "type": "job_failed",
-                        "job_id": job_id,
-                        "error": err_msg,
-                    }
-                    with rec.cond:
-                        rec.error = err_msg
-                        rec.events.append(fail_ev)
-                        rec.status = "error"
-                        rec.cond.notify_all()
-                    self._persist(rec)
-
-        threading.Thread(target=_worker, daemon=True, name=f"manim-job-{job_id}").start()
-        return rec
-
-
-def _resolve_subtitles_file(rec: JobRecord) -> Optional[Path]:
-    candidates: list[Path] = []
-    if rec.result and rec.result.subtitles_path:
-        candidates.append(Path(rec.result.subtitles_path))
-    candidates.append(rec.output_dir / "subtitles.vtt")
-    candidates.append(rec.output_dir / "scene_1" / "subtitles.vtt")
-    return next((p for p in candidates if p.is_file()), None)
-
-
-def _serialize_job(rec: JobRecord) -> dict[str, Any]:
-    with rec.cond:
-        scenes_payload: list[dict[str, Any]] = []
-        if rec.result is not None:
-            for s in rec.result.scenes:
-                scenes_payload.append(
-                    {
-                        **s.model_dump(),
-                        "video_url": f"/api/jobs/{rec.job_id}/scenes/{s.index}/video"
-                        if s.video_path
-                        else None,
-                        "keyframe_urls": [
-                            f"/api/jobs/{rec.job_id}/scenes/{s.index}/keyframes/{kf}"
-                            for kf in s.keyframes
-                        ],
-                    }
-                )
-        else:
-            scenes_payload = list(rec.planned_scenes)
-
-        final_video_url = (
-            f"/api/jobs/{rec.job_id}/video"
-            if rec.result is not None and rec.result.final_video_path
-            else None
-        )
-        sub_file = _resolve_subtitles_file(rec)
-        return {
-            "job_id": rec.job_id,
-            "prompt": rec.prompt,
-            "variant": rec.variant,
-            "num_scenes": rec.num_scenes,
-            "max_concurrency": rec.max_concurrency,
-            "max_retries": rec.max_retries,
-            "model": rec.model,
-            "status": rec.status,
-            "created_at": rec.created_at,
-            "error": rec.error,
-            "final_video_url": final_video_url,
-            "subtitles_url": f"/api/jobs/{rec.job_id}/subtitles.vtt" if sub_file else None,
-            "scenes": scenes_payload,
-            "elapsed_seconds": rec.result.elapsed_seconds if rec.result else None,
-            "total_prompt_tokens": rec.result.total_prompt_tokens if rec.result else 0,
-            "total_completion_tokens": rec.result.total_completion_tokens if rec.result else 0,
-            "events": list(rec.events[-100:]),
-        }
 
 
 def create_app(
     *,
     output_base: Path = Path("outputs/studio"),
-    runner: Optional[DockerSandboxRunner] = None,
-    llm_client: Optional[LLMClient] = None,
-    vlm_reviewer: Optional[VLMVisualReviewer] = None,
-    memory_bank: Optional[DualChannelMemoryBank] = None,
-    pipeline_fn: Optional[Callable[..., dict[str, Any]]] = None,
-    concat_fn: Optional[Callable[[list[Path], Path], Optional[Path]]] = None,
-    default_model: Optional[str] = None,
+    runner: DockerSandboxRunner | None = None,
+    llm_client: LLMClient | None = None,
+    vlm_reviewer: VLMVisualReviewer | None = None,
+    memory_bank: DualChannelMemoryBank | None = None,
+    pipeline_fn: Callable[..., dict[str, Any]] | None = None,
+    concat_fn: Callable[[list[Path], Path], Path | None] | None = None,
+    default_model: str | None = None,
     max_active_jobs: int = 2,
 ) -> FastAPI:
     """Create and configure the FastAPI studio application."""
     settings = load_settings()
+    gateway = settings.build_model_gateway()
     resolved_runner = runner or DockerSandboxRunner(
         config=SandboxConfig(
             image=settings.sandbox_image,
@@ -414,6 +60,7 @@ def create_app(
             quality=settings.sandbox_quality,
         )
     )
+    resolved_llm = llm_client if llm_client is not None else LiteLLMClient(gateway=gateway)
     resolved_vlm = (
         vlm_reviewer
         if vlm_reviewer is not None
@@ -423,12 +70,27 @@ def create_app(
             api_base=settings.vlm_api_base,
             min_score=settings.vlm_min_score,
             sandbox_image=settings.sandbox_image,
+            gateway=gateway,
         )
+    )
+    emb_model, emb_key, emb_base = settings.resolve_embedding_config()
+    default_embedder = (
+        LiteLLMEmbedder(
+            model=emb_model,
+            api_key=emb_key,
+            api_base=emb_base or None,
+            gateway=gateway,
+        )
+        if emb_key
+        else None
     )
     resolved_memory = (
         memory_bank
         if memory_bank is not None
-        else DualChannelMemoryBank(db_path=Path(settings.memory_db_path))
+        else DualChannelMemoryBank(
+            db_path=Path(settings.memory_db_path),
+            embedder=default_embedder,
+        )
     )
     resolved_model = default_model or settings.llm_model
     manager = JobManager(output_base=output_base, max_active_jobs=max_active_jobs)
@@ -439,6 +101,13 @@ def create_app(
         version="0.2.0",
     )
     app.state.job_manager = manager
+    app.state.model_gateway = gateway
+
+    def _require_job(job_id: str) -> JobRecord:
+        rec = manager.get(job_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return rec
 
     @app.get("/", response_class=HTMLResponse)
     def index_page() -> HTMLResponse:
@@ -465,6 +134,7 @@ def create_app(
             "vlm_configured": settings.has_vlm_config() or vlm_reviewer is not None,
             "vlm_model": resolved_vlm.model,
             "memory": resolved_memory.stats(),
+            "llm_gateway": gateway.stats(),
         }
 
     @app.get("/api/memory/stats")
@@ -476,7 +146,7 @@ def create_app(
         rec = manager.submit(
             req=req,
             runner=resolved_runner,
-            llm_client=llm_client,
+            llm_client=resolved_llm,
             vlm_reviewer=resolved_vlm,
             memory_bank=resolved_memory,
             model=req.model or resolved_model,
@@ -485,6 +155,9 @@ def create_app(
             memory_min_relevance=settings.memory_min_relevance,
             pipeline_fn=pipeline_fn,
             concat_fn=concat_fn,
+            retry_policy=settings.build_stage_retry_policy(
+                max_retries_override=req.max_retries
+            ),
         )
         return {"job_id": rec.job_id, "status": rec.status}
 
@@ -495,41 +168,55 @@ def create_app(
             raise HTTPException(status_code=404, detail="Job not found")
         return {"job_id": job_id, "status": status_now}
 
+    @app.post("/api/jobs/{job_id}/retry", status_code=202)
+    def retry_job(job_id: str) -> dict[str, Any]:
+        orig = _require_job(job_id)
+        if orig.status in {"queued", "running"}:
+            raise HTTPException(status_code=409, detail="Job is still active")
+        retry_req = CreateJobRequest(
+            prompt=orig.prompt,
+            variant=orig.variant if orig.variant in {"v0", "v1", "v2", "v3"} else "v3",
+            num_scenes=orig.num_scenes,
+            max_concurrency=orig.max_concurrency,
+            max_retries=orig.max_retries,
+            model=orig.model or resolved_model,
+        )
+        rec = manager.submit(
+            req=retry_req,
+            runner=resolved_runner,
+            llm_client=resolved_llm,
+            vlm_reviewer=resolved_vlm,
+            memory_bank=resolved_memory,
+            model=retry_req.model or resolved_model,
+            memory_top_k_pos=settings.memory_top_k_pos,
+            memory_top_k_neg=settings.memory_top_k_neg,
+            memory_min_relevance=settings.memory_min_relevance,
+            pipeline_fn=pipeline_fn,
+            concat_fn=concat_fn,
+            retry_policy=settings.build_stage_retry_policy(
+                max_retries_override=retry_req.max_retries
+            ),
+        )
+        return {
+            "job_id": rec.job_id,
+            "retried_from": job_id,
+            "status": rec.status,
+            "variant": rec.variant,
+            "num_scenes": rec.num_scenes,
+            "model": rec.model,
+        }
+
     @app.get("/api/jobs")
     def list_jobs(limit: int = 20) -> dict[str, Any]:
-        jobs = manager.list_jobs(limit=limit)
-        return {
-            "jobs": [
-                {
-                    "job_id": j.job_id,
-                    "prompt": j.prompt,
-                    "variant": j.variant,
-                    "num_scenes": j.num_scenes,
-                    "status": j.status,
-                    "created_at": j.created_at,
-                    "final_video_url": f"/api/jobs/{j.job_id}/video"
-                    if j.result and j.result.final_video_path
-                    else None,
-                    "subtitles_url": f"/api/jobs/{j.job_id}/subtitles.vtt"
-                    if _resolve_subtitles_file(j)
-                    else None,
-                }
-                for j in jobs
-            ]
-        }
+        return {"jobs": [serialize_job_list_item(j) for j in manager.list_jobs(limit=limit)]}
 
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: str) -> dict[str, Any]:
-        rec = manager.get(job_id)
-        if rec is None:
-            raise HTTPException(status_code=404, detail="Job not found")
-        return _serialize_job(rec)
+        return serialize_job(_require_job(job_id))
 
     @app.get("/api/jobs/{job_id}/events")
     def stream_job_events(job_id: str) -> StreamingResponse:
-        rec = manager.get(job_id)
-        if rec is None:
-            raise HTTPException(status_code=404, detail="Job not found")
+        _require_job(job_id)
         return StreamingResponse(
             manager.iter_events(job_id),
             media_type="text/event-stream",
@@ -542,9 +229,7 @@ def create_app(
 
     @app.get("/api/jobs/{job_id}/video")
     def get_final_video(job_id: str) -> FileResponse:
-        rec = manager.get(job_id)
-        if rec is None:
-            raise HTTPException(status_code=404, detail="Job not found")
+        rec = _require_job(job_id)
         candidates = []
         if rec.result and rec.result.final_video_path:
             candidates.append(Path(rec.result.final_video_path))
@@ -556,19 +241,15 @@ def create_app(
 
     @app.get("/api/jobs/{job_id}/subtitles.vtt")
     def get_subtitles(job_id: str) -> FileResponse:
-        rec = manager.get(job_id)
-        if rec is None:
-            raise HTTPException(status_code=404, detail="Job not found")
-        sub_file = _resolve_subtitles_file(rec)
+        rec = _require_job(job_id)
+        sub_file = resolve_subtitles_file(rec)
         if sub_file is None:
             raise HTTPException(status_code=404, detail="Subtitles not available")
         return FileResponse(sub_file, media_type="text/vtt", filename=f"{job_id}_subtitles.vtt")
 
     @app.get("/api/jobs/{job_id}/narration")
     def get_narration(job_id: str) -> dict[str, Any]:
-        rec = manager.get(job_id)
-        if rec is None:
-            raise HTTPException(status_code=404, detail="Job not found")
+        rec = _require_job(job_id)
         scenes_nar: list[dict[str, Any]] = []
         if rec.output_dir.exists():
             scene_dirs = sorted(
@@ -582,15 +263,13 @@ def create_app(
                         idx = int(sdir.name.split("_")[1])
                         data = json.loads(nar_path.read_text(encoding="utf-8"))
                         scenes_nar.append({"scene_index": idx, **data})
-                    except Exception:  # noqa: BLE001
+                    except Exception:  # noqa: BLE001, S112
                         continue
         return {"job_id": job_id, "scenes": scenes_nar}
 
     @app.get("/api/jobs/{job_id}/scenes/{scene_index}/code")
     def get_scene_code(job_id: str, scene_index: int) -> dict[str, Any]:
-        rec = manager.get(job_id)
-        if rec is None:
-            raise HTTPException(status_code=404, detail="Job not found")
+        rec = _require_job(job_id)
         scene_file = rec.output_dir / f"scene_{scene_index}" / "scene.py"
         if not scene_file.is_file():
             raise HTTPException(status_code=404, detail="Scene code not available")
@@ -602,10 +281,8 @@ def create_app(
 
     @app.get("/api/jobs/{job_id}/scenes/{scene_index}/video")
     def get_scene_video(job_id: str, scene_index: int) -> FileResponse:
-        rec = manager.get(job_id)
-        if rec is None:
-            raise HTTPException(status_code=404, detail="Job not found")
-        video_file: Optional[Path] = None
+        rec = _require_job(job_id)
+        video_file: Path | None = None
         if rec.result is not None:
             for sc in rec.result.scenes:
                 if sc.index == scene_index and sc.video_path:
@@ -631,9 +308,7 @@ def create_app(
     def get_scene_keyframe(job_id: str, scene_index: int, filename: str) -> FileResponse:
         if "/" in filename or "\\" in filename or ".." in filename or not filename.endswith(".png"):
             raise HTTPException(status_code=400, detail="Invalid keyframe filename")
-        rec = manager.get(job_id)
-        if rec is None:
-            raise HTTPException(status_code=404, detail="Job not found")
+        rec = _require_job(job_id)
         kf_dir = (rec.output_dir / f"scene_{scene_index}" / "keyframes").resolve()
         target = (kf_dir / filename).resolve()
         if target.parent != kf_dir or not target.is_file():
@@ -641,3 +316,6 @@ def create_app(
         return FileResponse(target, media_type="image/png", filename=filename)
 
     return app
+
+
+__all__ = ["CreateJobRequest", "JobManager", "JobRecord", "create_app"]

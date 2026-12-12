@@ -15,7 +15,7 @@ from typing import Any, Callable, Optional
 
 from pydantic import BaseModel, Field
 
-from manim_harness.agent.graph import LiteLLMClient, LLMClient, run_pipeline
+from manim_harness.agent.graph import LiteLLMClient, LLMClient, StageRetryPolicy, run_pipeline
 from manim_harness.audio.tts import NarrationPlan, build_vtt_cues, probe_media_duration
 from manim_harness.memory.episodic_memory import DualChannelMemoryBank
 from manim_harness.sandbox.docker_runner import DockerSandboxRunner
@@ -335,6 +335,7 @@ def run_multi_scene(
     enable_narration: bool = False,
     tts_voice: Optional[str] = None,
     cancel_event: Optional[threading.Event] = None,
+    retry_policy: Optional[StageRetryPolicy] = None,
 ) -> MultiSceneResult:
     """Plan, concurrently execute across Docker workers, and stitch a multi-scene animation."""
     t0 = time.monotonic()
@@ -437,6 +438,7 @@ def run_multi_scene(
                     enable_narration=enable_narration,
                     tts_voice=tts_voice,
                     cancel_event=cancel_event,
+                    retry_policy=retry_policy,
                 )
 
             kf_dir = scene_dir / "keyframes"

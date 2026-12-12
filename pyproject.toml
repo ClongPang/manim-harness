@@ -19,6 +19,8 @@ dependencies = [
     "fastapi>=0.115.0",
     "uvicorn>=0.32.0",
     "edge-tts>=7.0.0",
+    "faiss-cpu>=1.16.1",
+    "numpy>=2.4.6",
 ]
 
 [dependency-groups]
