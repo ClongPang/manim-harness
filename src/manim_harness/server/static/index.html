@@ -1085,15 +1085,6 @@
 
         <!-- Developer-only tuning options -->
         <div class="dev-box dev-only dev-block">
-          <div class="step-title" style="margin-top:0;">
-            <span>Harness 消融档位 (Dev)</span>
-          </div>
-          <div class="seg-group" id="variant-seg">
-            <button type="button" class="seg-btn" data-val="v0">V0<span class="seg-sub">Raw</span></button>
-            <button type="button" class="seg-btn" data-val="v1">V1<span class="seg-sub">AST</span></button>
-            <button type="button" class="seg-btn" data-val="v2">V2<span class="seg-sub">VLM</span></button>
-            <button type="button" class="seg-btn active" data-val="v3">V3<span class="seg-sub">Memory</span></button>
-          </div>
           <div class="dev-grid-2">
             <div>
               <div class="step-title" style="margin-top:0;"><span>沙箱并发数</span></div>
@@ -1266,7 +1257,6 @@
     let sceneStateMap = {};
     let currentJobId = null;
     let currentSubtitlesUrl = null;
-    let selectedVariant = localStorage.getItem("mh_variant") || "v3";
     let selectedScenes = Number(localStorage.getItem("mh_num_scenes") || "1");
     let logCounter = 0;
     let timerHandle = null;
@@ -1360,10 +1350,6 @@
         });
       });
     }
-    initSegGroup("variant-seg", selectedVariant, (v) => {
-      selectedVariant = v;
-      localStorage.setItem("mh_variant", v);
-    });
     initSegGroup("scenes-seg", selectedScenes, (v) => {
       selectedScenes = Number(v);
       localStorage.setItem("mh_num_scenes", String(v));
@@ -1471,7 +1457,7 @@
             <span style="display:flex;gap:5px;align-items:center;">
               <span class="mini-tag">${j.num_scenes} 段</span>
               ${j.subtitles_url ? `<span class="mini-tag" style="color:var(--apple-blue)">有声字幕</span>` : ""}
-              <span class="mini-tag dev-only dev-inline">${escapeHtml(j.variant.toUpperCase())}</span>
+
             </span>
           </div>
         `;
@@ -1826,7 +1812,6 @@
 
       const payload = {
         prompt,
-        variant: selectedVariant,
         num_scenes: selectedScenes,
         max_concurrency: Number(document.getElementById("max_concurrency").value),
         max_retries: Number(document.getElementById("max_retries").value),

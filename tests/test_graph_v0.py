@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from manim_harness.agent.graph import run_v0_pipeline
+from manim_harness.agent.graph import run_pipeline
 from manim_harness.agent.prompts import extract_python_code
 from manim_harness.sandbox.docker_runner import SandboxResult
 
@@ -38,12 +38,16 @@ def test_v0_first_attempt_pass(tmp_path: Path) -> None:
         duration_seconds=1.2,
     )
 
-    state = run_v0_pipeline(
+    state = run_pipeline(
         prompt="Draw a circle",
         output_dir=tmp_path,
         runner=runner,
         llm_client=llm,
         max_retries=3,
+        enable_precheck=False,
+        enable_layout_probe=False,
+        enable_vlm_review=False,
+        enable_memory=False,
     )
 
     assert state["status"] == "succeeded"
@@ -81,12 +85,16 @@ def test_v0_fail_once_then_fix_and_pass(tmp_path: Path) -> None:
         ),
     ]
 
-    state = run_v0_pipeline(
+    state = run_pipeline(
         prompt="Animate square",
         output_dir=tmp_path,
         runner=runner,
         llm_client=llm,
         max_retries=3,
+        enable_precheck=False,
+        enable_layout_probe=False,
+        enable_vlm_review=False,
+        enable_memory=False,
     )
 
     assert state["status"] == "succeeded"
@@ -115,12 +123,16 @@ def test_v0_max_retries_fuse(tmp_path: Path) -> None:
         duration_seconds=0.5,
     )
 
-    state = run_v0_pipeline(
+    state = run_pipeline(
         prompt="Broken task",
         output_dir=tmp_path,
         runner=runner,
         llm_client=llm,
         max_retries=2,
+        enable_precheck=False,
+        enable_layout_probe=False,
+        enable_vlm_review=False,
+        enable_memory=False,
     )
 
     assert state["status"] == "failed_max_retries"

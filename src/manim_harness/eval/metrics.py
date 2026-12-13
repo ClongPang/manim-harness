@@ -90,9 +90,10 @@ def build_eval_summary(
     benchmark_name: str | None = None,
     memory_frozen: bool | None = None,
     memory_entries_at_start: int | None = None,
+    expected_total: int | None = None,
 ) -> EvalSummary:
     """Construct an EvalSummary from per-task evaluation results."""
-    total = len(results)
+    total = expected_total if expected_total is not None else len(results)
     passed_count = sum(1 for r in results if r.passed)
     pass_at_1_count = sum(1 for r in results if r.passed_at_1)
     probed = [r for r in results if r.zero_overlap is not None]
@@ -126,6 +127,22 @@ def build_eval_summary(
         results=list(results),
     )
     refresh_summary_aggregates(summary)
+    for r in results:
+        attr = r.attribution
+        if attr is not None:
+            if not r.passed and attr.terminal_failure_category:
+                key = attr.terminal_failure_category
+                summary.failure_category_counts[key] = (
+                    summary.failure_category_counts.get(key, 0) + 1
+                )
+            for key in attr.recovered_stages:
+                summary.recovered_stage_counts[key] = summary.recovered_stage_counts.get(key, 0) + 1
+            for key in attr.diagnostic_flags:
+                summary.diagnostic_flag_counts[key] = summary.diagnostic_flag_counts.get(key, 0) + 1
+        for key, value in r.stage_latency_ms.items():
+            summary.stage_latency_ms[key] = round(summary.stage_latency_ms.get(key, 0) + value, 3)
+        for key, value in r.stage_tokens.items():
+            summary.stage_tokens[key] = summary.stage_tokens.get(key, 0) + value
     return summary
 
 

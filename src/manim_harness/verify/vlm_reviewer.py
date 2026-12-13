@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Optional, Protocol
+from typing import Any, Protocol
 
 from pydantic import BaseModel, Field
 
@@ -46,7 +48,7 @@ class VLMReviewResult(BaseModel):
     """Structured outcome from VLM visual review."""
 
     passed: bool
-    score: int
+    score: int | None = None
     issues: list[str] = Field(default_factory=list)
     fix_suggestion: str = ""
     keyframes: list[str] = Field(default_factory=list)
@@ -54,6 +56,7 @@ class VLMReviewResult(BaseModel):
     completion_tokens: int = 0
     skipped: bool = False
     formatted_feedback: str = ""
+    io_payload: dict[str, Any] | None = None
 
 
 class VLMClient(Protocol):
@@ -209,10 +212,7 @@ def _target_ratios(num_frames: int) -> list[float]:
 
 def _sample_timestamps(duration: float, num_frames: int) -> list[float]:
     max_ts = max(0.05, duration - 0.05)
-    return [
-        round(max(0.05, min(max_ts, duration * r)), 3)
-        for r in _target_ratios(num_frames)
-    ]
+    return [round(max(0.05, min(max_ts, duration * r)), 3) for r in _target_ratios(num_frames)]
 
 
 def _frame_diff(f1: bytes, f2: bytes) -> float:
@@ -233,8 +233,7 @@ def select_settled_timestamps(
 
     n = len(frames)
     foreground_ratio = [
-        (sum(1 for px in f if px > _BLANK_PIXEL_THRESHOLD) / len(f)) if f else 0.0
-        for f in frames
+        (sum(1 for px in f if px > _BLANK_PIXEL_THRESHOLD) / len(f)) if f else 0.0 for f in frames
     ]
     if n == 1:
         motion = [0.0]
@@ -328,7 +327,9 @@ def extract_keyframes(
     if shutil.which("ffmpeg") and shutil.which("ffprobe"):
         duration = _probe_duration_host(video_path)
         frames: list[Path] = []
-        for idx, ts in enumerate(_probe_settled_timestamps_host(video_path, duration, num_frames), start=1):
+        for idx, ts in enumerate(
+            _probe_settled_timestamps_host(video_path, duration, num_frames), start=1
+        ):
             dest = kf_dir / f"keyframe_{idx}.png"
             subprocess.run(
                 [
@@ -422,13 +423,13 @@ class VLMVisualReviewer:
         self,
         model: str = "openai/qwen3.8-flash",
         api_key: str = "",
-        api_base: Optional[str] = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        api_base: str | None = "https://dashscope.aliyuncs.com/compatible-mode/v1",
         min_score: int = 7,
         num_frames: int = 3,
         sandbox_image: str = "manim-harness-sandbox:latest",
-        client: Optional[VLMClient] = None,
-        keyframe_extractor: Optional[Callable[[Path, Path, int], list[Path]]] = None,
-        gateway: Optional[ModelGateway] = None,
+        client: VLMClient | None = None,
+        keyframe_extractor: Callable[[Path, Path, int], list[Path]] | None = None,
+        gateway: ModelGateway | None = None,
     ) -> None:
         self.model = model
         self.api_key = api_key
@@ -440,7 +441,13 @@ class VLMVisualReviewer:
         self._extractor = keyframe_extractor
         self._gateway = gateway
 
-    def _get_client(self) -> Optional[VLMClient]:
+    @property
+    def judge_protocol_hash(self) -> str:
+        return hashlib.sha256(
+            f"{_VLM_SYSTEM_PROMPT}|{self.num_frames}|parse-v1".encode()
+        ).hexdigest()
+
+    def _get_client(self) -> VLMClient | None:
         if self._client is not None:
             return self._client
         if not self.api_key.strip():
@@ -464,7 +471,7 @@ class VLMVisualReviewer:
         if client is None:
             return VLMReviewResult(
                 passed=True,
-                score=10,
+                score=None,
                 skipped=True,
                 formatted_feedback="",
             )
@@ -481,10 +488,10 @@ class VLMVisualReviewer:
 
         if not keyframes:
             return VLMReviewResult(
-                passed=True,
-                score=10,
+                passed=False,
+                score=None,
                 skipped=True,
-                formatted_feedback="No keyframes could be extracted; VLM review skipped.",
+                formatted_feedback="No keyframes could be extracted; VLM review failed.",
             )
 
         rubric_block = (
@@ -515,7 +522,9 @@ class VLMVisualReviewer:
 
         feedback = ""
         if not passed:
-            lines = [f"VLM visual review rejected the animation (score={score}/10, min={self.min_score}):"]
+            lines = [
+                f"VLM visual review rejected the animation (score={score}/10, min={self.min_score}):"
+            ]
             for issue in issues:
                 lines.append(f"- {issue}")
             if fix_suggestion:
@@ -532,4 +541,10 @@ class VLMVisualReviewer:
             completion_tokens=c_toks,
             skipped=False,
             formatted_feedback=feedback,
+            io_payload={
+                "system_prompt": _VLM_SYSTEM_PROMPT,
+                "user_text": user_text,
+                "keyframes": [str(p) for p in keyframes],
+                "raw_response": raw_text,
+            },
         )

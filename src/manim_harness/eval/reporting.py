@@ -11,6 +11,211 @@ from manim_harness.eval.metrics import (
 from manim_harness.eval.models import EvalSummary, TaskEvalResult
 
 
+def render_run_markdown(summary: EvalSummary) -> str:
+    """Single-run quality, failure, recovery and cost report."""
+    n = summary.total_tasks
+    render = effective_render_pass_stats(summary)
+    visual = effective_visual_pass_stats(summary)
+    pipeline_lo, pipeline_hi = wilson_ci(summary.passed_count, n)
+    visual_label = "N/A (ungraded)"
+    if visual is not None:
+        lo, hi = wilson_ci(visual[0], n)
+        visual_label = f"{visual[0]}/{n} ({visual[2]:.1%}); Wilson 95% CI [{lo:.1%}, {hi:.1%}]"
+    lines = [
+        f"# Evaluation Run `{summary.run_id}`",
+        "",
+        f"- Model: `{summary.model}`",
+        f"- Benchmark: `{summary.benchmark_name}`",
+        f"- Tasks: {n}",
+        f"- Pipeline Pass@1: {summary.pass_at_1_count}/{n} ({summary.pass_at_1_rate:.1%})",
+        f"- Pipeline Overall Pass: {summary.passed_count}/{n} ({summary.pass_overall_rate:.1%}); Wilson 95% CI [{pipeline_lo:.1%}, {pipeline_hi:.1%}]",
+        f"- Render Pass: {render[0]}/{n} ({render[2]:.1%})",
+        f"- Visual Pass: {visual_label}",
+        f"- Avg Visual Score (N denominator): {effective_avg_visual_score(summary) if visual is not None else 'N/A'}",
+        f"- Transport retries: {sum(r.transport_retries for r in summary.results)}",
+        f"- Gateway elapsed (ms): {summary.gateway_stats.get('total_elapsed_ms', 0):.1f}",
+        "",
+    ]
+    if len(summary.code_identities) > 1:
+        lines += ["> [!WARNING] Mixed-code Run: resumed under multiple code identities.", ""]
+    for title, values in (
+        ("Failure categories", summary.failure_category_counts),
+        ("Recovered stages", summary.recovered_stage_counts),
+        ("Diagnostic flags", summary.diagnostic_flag_counts),
+    ):
+        lines += [f"## {title}", "", "| Label | Count |", "| --- | ---: |"]
+        lines += [f"| {key} | {value} |" for key, value in sorted(values.items())]
+        if not values:
+            lines.append("| None | 0 |")
+        lines.append("")
+    lines += ["## Stage cost", "", "| Stage | Time (ms) | Tokens |", "| --- | ---: | ---: |"]
+    for stage in sorted(set(summary.stage_latency_ms) | set(summary.stage_tokens)):
+        label = "render (incl. in-container probe)" if stage == "render" else stage
+        lines.append(
+            f"| {label} | {summary.stage_latency_ms.get(stage, 0):.1f} | {summary.stage_tokens.get(stage, 0)} |"
+        )
+    lines += [
+        "",
+        "## Tasks",
+        "",
+        "| ID | Status | Visual | Attempts | Failure | Recovery | Budget | Diagnostics | Judge reason | Trajectory |",
+        "| --- | --- | --- | ---: | --- | --- | --- | --- | --- | --- |",
+    ]
+    for r in summary.results:
+        category = (
+            f"{r.attribution.terminal_failure_stage}/{r.attribution.terminal_failure_category}"
+            if r.attribution and r.attribution.terminal_failure_category
+            else ""
+        )
+        recovery = ", ".join(r.attribution.recovered_stages) if r.attribution else ""
+        budget = r.attribution.budget_exhausted_reason if r.attribution else ""
+        flags = ", ".join(r.attribution.diagnostic_flags) if r.attribution else ""
+        reason = (r.judge_reason or "").replace("|", "\\|").replace("\n", " ")[:180]
+        lines.append(
+            f"| {r.task_id} | {r.status} | {r.visual_status} | {r.attempts} | {category or '-'} | {recovery or '-'} | {budget or '-'} | {flags or '-'} | {reason or '-'} | {r.trajectory_path or '-'} |"
+        )
+    lines += [
+        "",
+        "## Difficulty",
+        "",
+        "| Difficulty | Tasks | Pipeline pass | Visual pass |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for difficulty in sorted({r.difficulty for r in summary.results}):
+        subset = [r for r in summary.results if r.difficulty == difficulty]
+        lines.append(
+            f"| {difficulty} | {len(subset)} | {sum(r.passed for r in subset)} | {sum(r.visual_passed is True for r in subset)} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def render_run_comparison_markdown(base: EvalSummary, target: EvalSummary) -> str:
+    """Compare matched tasks with one explicitly stated acceptance basis."""
+    a = {r.task_id: r for r in base.results}
+    b = {r.task_id: r for r in target.results}
+    matched = [
+        tid
+        for tid in a.keys() & b.keys()
+        if base.task_content_hashes.get(tid) == target.task_content_hashes.get(tid)
+        and base.task_content_hashes.get(tid) is not None
+    ]
+    modified = sorted((a.keys() & b.keys()) - set(matched))
+    same_judge = bool(
+        base.judge_model
+        and target.judge_model
+        and base.judge_model == target.judge_model
+        and base.config_snapshot.get("judge_protocol_hash")
+        and base.config_snapshot.get("judge_protocol_hash")
+        == target.config_snapshot.get("judge_protocol_hash")
+        and base.config_snapshot.get("judge_min_score") is not None
+        and base.config_snapshot.get("judge_min_score")
+        == target.config_snapshot.get("judge_min_score")
+    )
+    acceptance_keys = (
+        "enable_precheck",
+        "enable_layout_probe",
+        "enable_vlm_review",
+        "vlm_model",
+        "vlm_min_score",
+        "vlm_num_frames",
+        "vlm_endpoint_hash",
+    )
+    same_acceptance = all(
+        base.config_snapshot.get(k) == target.config_snapshot.get(k) for k in acceptance_keys
+    )
+    comparable = same_judge or same_acceptance
+    basis = (
+        f"Offline Visual Pass (judge={base.judge_model})"
+        if same_judge
+        else "Pipeline Pass (in-loop)"
+        if comparable
+        else "Diagnostic only"
+    )
+
+    def matched_tokens(items: dict[str, TaskEvalResult]) -> int:
+        return sum(items[tid].prompt_tokens + items[tid].completion_tokens for tid in matched)
+
+    def matched_render(items: dict[str, TaskEvalResult]) -> float:
+        return sum(items[tid].render_seconds for tid in matched)
+
+    def matched_elapsed(items: dict[str, TaskEvalResult]) -> float:
+        return sum(sum(items[tid].stage_latency_ms.values()) for tid in matched)
+
+    def matched_failures(items: dict[str, TaskEvalResult]) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for tid in matched:
+            result = items[tid]
+            category = result.attribution.terminal_failure_category if result.attribution else None
+            if not result.passed and category:
+                counts[category] = counts.get(category, 0) + 1
+        return counts
+
+    base_failures, target_failures = matched_failures(a), matched_failures(b)
+    lines = [
+        f"# Run comparison: `{base.run_id}` → `{target.run_id}`",
+        "",
+        f"- Comparison Basis: **{basis}**",
+        f"- Matched tasks: {len(matched)}",
+        f"- Matched-task tokens: {matched_tokens(a)} → {matched_tokens(b)}",
+        f"- Matched-task stage time (ms): {matched_elapsed(a):.1f} → {matched_elapsed(b):.1f}",
+        f"- Matched-task render seconds: {matched_render(a):.2f} → {matched_render(b):.2f}",
+        "",
+    ]
+    if not same_judge and (base.judge_model or target.judge_model):
+        lines += [
+            "> [!WARNING] Offline judge protocols differ or one run is ungraded; using Pipeline Pass when acceptance policies match.",
+            "",
+        ]
+    if not comparable:
+        lines += [
+            "> [!WARNING] Acceptance policies differ. Fixed/Regressed are not calculated; grade both runs with one offline judge protocol.",
+            "",
+        ]
+    if modified:
+        lines += [f"> [!WARNING] Modified Tasks excluded: {', '.join(modified)}", ""]
+    if a.keys() != b.keys():
+        lines += [
+            f"> [!WARNING] Partial task overlap: {len(a)} base tasks, {len(b)} target tasks, {len(matched)} matched.",
+            "",
+        ]
+    if len(base.code_identities) > 1 or len(target.code_identities) > 1:
+        lines += ["> [!WARNING] One or both runs contain mixed code identities.", ""]
+    if comparable:
+
+        def passed(r: TaskEvalResult) -> bool:
+            return r.visual_passed is True if same_judge else r.passed
+
+        fixed = [tid for tid in matched if not passed(a[tid]) and passed(b[tid])]
+        regressed = [tid for tid in matched if passed(a[tid]) and not passed(b[tid])]
+        for title, ids in (("Fixed", fixed), ("Regressed", regressed)):
+            lines += [f"## {title} ({len(ids)})", ""]
+            lines += [
+                f"- `{tid}`: {a[tid].attribution.terminal_failure_category if a[tid].attribution else '-'} → {b[tid].attribution.terminal_failure_category if b[tid].attribution else '-'}"
+                for tid in sorted(ids)
+            ]
+            if not ids:
+                lines.append("None.")
+            lines.append("")
+    lines += [
+        "## Failure category change",
+        "",
+        "| Category | Base | Target |",
+        "| --- | ---: | ---: |",
+    ]
+    for category in sorted(set(base_failures) | set(target_failures)):
+        lines.append(
+            f"| {category} | {base_failures.get(category, 0)} | {target_failures.get(category, 0)} |"
+        )
+    if not (base_failures or target_failures):
+        lines.append("| None | 0 | 0 |")
+    lines += ["## Per-task status", "", "| Task | Base | Target |", "| --- | --- | --- |"]
+    lines += [
+        f"| {tid} | {a[tid].status} / {a[tid].visual_status} | {b[tid].status} / {b[tid].visual_status} |"
+        for tid in sorted(matched)
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def render_single_variant_markdown(summary: EvalSummary) -> str:
     """Format a Markdown evaluation report for a single variant."""
     vlm_score_str = f"{summary.avg_vlm_score:.2f}" if summary.avg_vlm_score is not None else "N/A"
@@ -139,10 +344,7 @@ def render_ablation_markdown(summaries: list[EvalSummary]) -> str:
 
     _add_metric_row(
         "Render Pass",
-        [
-            f"{c}/{t} ({r:.1%})"
-            for c, t, r in (effective_render_pass_stats(s) for s in summaries)
-        ],
+        [f"{c}/{t} ({r:.1%})" for c, t, r in (effective_render_pass_stats(s) for s in summaries)],
         _fmt_rate_delta(
             effective_render_pass_stats(first)[2],
             effective_render_pass_stats(last)[2],
@@ -160,6 +362,7 @@ def render_ablation_markdown(summaries: list[EvalSummary]) -> str:
         if first_vis is not None and last_vis is not None
         else "N/A",
     )
+
     def _fmt_ci(v: tuple[int, int, float] | None) -> str:
         if v is None or v[1] <= 0:
             return "N/A"
@@ -222,7 +425,10 @@ def render_ablation_markdown(summaries: list[EvalSummary]) -> str:
     )
     _add_metric_row(
         "Zero-Overlap Rate",
-        [f"{s.zero_overlap_rate:.1%}" if s.zero_overlap_rate is not None else "N/A" for s in summaries],
+        [
+            f"{s.zero_overlap_rate:.1%}" if s.zero_overlap_rate is not None else "N/A"
+            for s in summaries
+        ],
         _fmt_rate_delta(first.zero_overlap_rate, last.zero_overlap_rate)
         if first.zero_overlap_rate is not None and last.zero_overlap_rate is not None
         else "N/A",
@@ -288,7 +494,9 @@ def render_ablation_markdown(summaries: list[EvalSummary]) -> str:
                         else (bool(r.video_path) and r.status != "error")
                     )
                 )
-                has_vis = any(r.visual_passed is not None or r.vlm_score is not None for r in subset)
+                has_vis = any(
+                    r.visual_passed is not None or r.vlm_score is not None for r in subset
+                )
                 if has_vis:
                     vis_cnt = sum(
                         1
@@ -299,7 +507,9 @@ def render_ablation_markdown(summaries: list[EvalSummary]) -> str:
                             else (r.passed if r.vlm_score is not None else False)
                         )
                     )
-                    cells.append(f"{vis_cnt}/{len(subset)} ({vis_cnt / len(subset):.0%}, Render {ren_cnt})")
+                    cells.append(
+                        f"{vis_cnt}/{len(subset)} ({vis_cnt / len(subset):.0%}, Render {ren_cnt})"
+                    )
                 else:
                     cells.append(f"{ren_cnt}/{len(subset)} ({ren_cnt / len(subset):.0%} Render)")
             lines.append(f"| {diff} | " + " | ".join(cells) + " |")
@@ -325,7 +535,9 @@ def render_ablation_markdown(summaries: list[EvalSummary]) -> str:
         if res.visual_passed is True:
             return f"VIS_PASS (VLM {res.vlm_score})" if res.vlm_score is not None else "VIS_PASS"
         if res.visual_passed is False and render_ok:
-            return f"RENDER_ONLY (VLM {res.vlm_score})" if res.vlm_score is not None else "RENDER_ONLY"
+            return (
+                f"RENDER_ONLY (VLM {res.vlm_score})" if res.vlm_score is not None else "RENDER_ONLY"
+            )
         label = "PASS" if res.passed else "FAIL"
         if res.vlm_score is not None:
             return f"{label} ({res.attempts}, VLM {res.vlm_score})"

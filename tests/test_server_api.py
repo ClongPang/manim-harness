@@ -120,7 +120,7 @@ def test_server_endpoints_and_sse_streaming(tmp_path: Path) -> None:
 
     create_resp = client.post(
         "/api/jobs",
-        json={"prompt": "Explain Self-Attention", "num_scenes": 2, "variant": "v3"},
+        json={"prompt": "Explain Self-Attention", "num_scenes": 2, "variant": "v0"},
     )
     assert create_resp.status_code == 202
     job_id = create_resp.json()["job_id"]
@@ -139,6 +139,7 @@ def test_server_endpoints_and_sse_streaming(tmp_path: Path) -> None:
 
     job_detail = client.get(f"/api/jobs/{job_id}").json()
     assert job_detail["status"] == "succeeded"
+    assert job_detail["variant"] == "full"
     assert job_detail["final_video_url"] == f"/api/jobs/{job_id}/video"
     assert len(job_detail["scenes"]) == 2
 

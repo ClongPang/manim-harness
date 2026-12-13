@@ -135,7 +135,7 @@ def test_v3_cross_task_memory_distill_and_retrieve(tmp_path: Path) -> None:
     assert "Text('Loss') overlaps Text('Grad')" in first_prompt
 
     trace2 = json.loads((tmp_path / "t2" / "trace.json").read_text(encoding="utf-8"))
-    assert trace2["variant"] == "v3"
+    assert (tmp_path / "t2" / "trajectory.json").is_file()
     assert trace2["memory_pos_hits"] == 1
     assert trace2["memory_neg_hits"] == 1
     pos_entries = bank.list_entries("positive")
@@ -173,9 +173,11 @@ def test_v0_leaves_layout_passed_none_and_skips_memory(tmp_path: Path) -> None:
 
 
 def test_litellm_client_retries_transient_connection_error(monkeypatch) -> None:
+    from types import SimpleNamespace
+
     import litellm
     import pytest
-    from types import SimpleNamespace
+
     from manim_harness.agent.graph import LiteLLMClient
 
     calls = 0
@@ -193,7 +195,9 @@ def test_litellm_client_retries_transient_connection_error(monkeypatch) -> None:
 
     monkeypatch.setattr(litellm, "completion", fake_completion)
     client = LiteLLMClient(max_api_retries=3, retry_base_delay=0.0)
-    content, p_toks, c_toks = client.complete([{"role": "user", "content": "hi"}], "deepseek/deepseek-flash")
+    content, p_toks, c_toks = client.complete(
+        [{"role": "user", "content": "hi"}], "deepseek/deepseek-flash"
+    )
     assert calls == 3
     assert content == "ok"
     assert (p_toks, c_toks) == (11, 22)
@@ -229,7 +233,9 @@ def test_litellm_client_retries_transient_connection_error(monkeypatch) -> None:
     assert balance_calls == 1
 
 
-def test_fix_node_includes_prior_attempt_history_and_failed_run_saves_m_minus(tmp_path: Path) -> None:
+def test_fix_node_includes_prior_attempt_history_and_failed_run_saves_m_minus(
+    tmp_path: Path,
+) -> None:
     bank = DualChannelMemoryBank(tmp_path / "memory.db")
     llm = FakeLLMClient([(CLEAN_CODE, 50, 20), (CLEAN_CODE, 60, 20), (CLEAN_CODE, 70, 20)])
     runner = MagicMock()

@@ -266,6 +266,7 @@ class DemoScene(Scene):
         runner=runner_tl,
         llm_client=FakeLLM(),
         enable_precheck=True,
+        enable_layout_probe=False,
         enable_narration=True,
         narration_builder=fake_builder,
         mux_fn=lambda vp, ap, out: (out.write_bytes(b"muxed"), out)[1],
@@ -297,6 +298,7 @@ class DemoScene(Scene):
         runner=runner_fb,
         llm_client=FakeLLM(),
         enable_precheck=True,
+        enable_layout_probe=False,
         enable_narration=True,
         narration_builder=fake_builder,
         mux_fn=lambda vp, ap, out: (out.write_bytes(b"muxed"), out)[1],
@@ -306,7 +308,9 @@ class DemoScene(Scene):
     assert trace_fb["narration_sync_mode"] == "total_duration_fallback"
 
 
-def test_partial_manifest_falls_back_and_overflow_policy_retry_and_best_restore(tmp_path: Path) -> None:
+def test_partial_manifest_falls_back_and_overflow_policy_retry_and_best_restore(
+    tmp_path: Path,
+) -> None:
     from manim_harness.pipeline.multi_scene import SceneRunResult, merge_scene_subtitles
     from manim_harness.verify.layout_probe import LayoutProbeResult
     from manim_harness.verify.vlm_reviewer import VLMReviewResult
@@ -364,6 +368,7 @@ class DemoScene(Scene):
         runner=runner_part,
         llm_client=FakeLLM(),
         enable_precheck=True,
+        enable_layout_probe=False,
         enable_narration=True,
         narration_builder=lambda **kw: plan_2beats,
         mux_fn=lambda vp, ap, out: (out.write_bytes(b"muxed"), out)[1],
@@ -578,6 +583,7 @@ class DemoScene(Scene):
         runner=runner_mode,
         llm_client=llm_fb,
         enable_precheck=True,
+        enable_layout_probe=False,
         enable_narration=True,
         narration_builder=lambda **kw: NarrationPlan(
             voice="en-US-AriaNeural",
@@ -628,7 +634,11 @@ class DemoScene(Scene):
     monkeypatch.setattr(
         graph_mod,
         "mux_audio_video",
-        lambda vp, ap, out, sandbox_image="": (mux_called_with.append((vp, ap)), out.write_bytes(b"m"), out)[2],
+        lambda vp, ap, out, sandbox_image="": (
+            mux_called_with.append((vp, ap)),
+            out.write_bytes(b"m"),
+            out,
+        )[2],
     )
     run_pipeline(
         prompt="Draw",
@@ -636,6 +646,7 @@ class DemoScene(Scene):
         runner=runner_st,
         llm_client=CapturingLLM(),
         enable_precheck=True,
+        enable_layout_probe=False,
         enable_narration=True,
         narration_builder=lambda **kw: NarrationPlan(
             voice="en-US-AriaNeural",

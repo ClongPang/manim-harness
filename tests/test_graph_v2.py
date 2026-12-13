@@ -105,7 +105,7 @@ def test_v2_dual_layer_funnel_skips_vlm_on_layout_failure(tmp_path: Path) -> Non
     assert "Overlap detected" in llm.calls[1][1]["content"]
 
     trace = json.loads((tmp_path / "trace.json").read_text(encoding="utf-8"))
-    assert trace["variant"] == "v2"
+    assert (tmp_path / "trajectory.json").is_file()
     assert trace["layout_probe_catches"] == 1
     assert trace["last_vlm_score"] == 9
 

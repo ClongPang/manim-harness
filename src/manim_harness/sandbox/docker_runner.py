@@ -12,7 +12,6 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Optional
 
 from pydantic import BaseModel, Field
 
@@ -48,11 +47,13 @@ class SandboxResult(BaseModel):
     stdout: str = ""
     stderr: str = ""
     error_summary: str = ""
-    video_path: Optional[Path] = None
+    video_path: Path | None = None
     duration_seconds: float = 0.0
     command: list[str] = Field(default_factory=list)
-    layout_probe: Optional[LayoutProbeResult] = None
+    layout_probe: LayoutProbeResult | None = None
     timeline_manifest: dict | None = None
+    layout_analyze_ms: float = 0.0
+    layout_probe_missing: bool = False
 
 
 def _base_name(node: ast.expr) -> str:
@@ -70,7 +71,7 @@ def extract_scene_name(code: str, fallback: str = "GeneratedScene") -> str:
     except SyntaxError:
         return fallback
 
-    first_class: Optional[str] = None
+    first_class: str | None = None
     for node in tree.body:
         if isinstance(node, ast.ClassDef):
             if first_class is None:
@@ -107,7 +108,7 @@ def extract_error_summary(stderr: str, stdout: str = "", max_chars: int = 2000) 
     return summary
 
 
-def _find_rendered_mp4(media_dir: Path, scene_name: str) -> Optional[Path]:
+def _find_rendered_mp4(media_dir: Path, scene_name: str) -> Path | None:
     """Find the final rendered .mp4 file excluding partial movie chunks."""
     if not media_dir.exists():
         return None
@@ -127,7 +128,7 @@ def _find_rendered_mp4(media_dir: Path, scene_name: str) -> Optional[Path]:
 class DockerSandboxRunner:
     """Runs Manim scene code inside an isolated, network-disabled Docker container."""
 
-    def __init__(self, config: Optional[SandboxConfig] = None) -> None:
+    def __init__(self, config: SandboxConfig | None = None) -> None:
         self.config = config or SandboxConfig()
 
     def is_docker_available(self) -> tuple[bool, str]:
@@ -232,9 +233,9 @@ class DockerSandboxRunner:
         self,
         cmd: list[str],
         container_name: str,
-        cancel_event: Optional[threading.Event],
+        cancel_event: threading.Event | None,
         start: float,
-    ) -> tuple[Optional[subprocess.CompletedProcess[str]], Optional[SandboxResult]]:
+    ) -> tuple[subprocess.CompletedProcess[str] | None, SandboxResult | None]:
         """Run docker command, polling for cancellation when `cancel_event` is provided."""
         if cancel_event is None:
             try:
@@ -331,17 +332,15 @@ class DockerSandboxRunner:
         self,
         code: str,
         output_dir: Path,
-        scene_name: Optional[str] = None,
-        enable_layout_probe: Optional[bool] = None,
-        cancel_event: Optional[threading.Event] = None,
+        scene_name: str | None = None,
+        enable_layout_probe: bool | None = None,
+        cancel_event: threading.Event | None = None,
         narration_beats: dict | None = None,
     ) -> SandboxResult:
         """Write code to an isolated temp directory and execute it in Docker."""
         resolved_scene = scene_name or extract_scene_name(code)
         probe_enabled = (
-            self.config.enable_layout_probe
-            if enable_layout_probe is None
-            else enable_layout_probe
+            self.config.enable_layout_probe if enable_layout_probe is None else enable_layout_probe
         )
         container_name = f"manim_sb_{uuid.uuid4().hex[:12]}"
         start = time.monotonic()
@@ -425,15 +424,18 @@ class DockerSandboxRunner:
             dest_path = output_dir / f"{resolved_scene}.mp4"
             shutil.copy2(rendered, dest_path)
 
-            probe_result: Optional[LayoutProbeResult] = None
+            probe_result: LayoutProbeResult | None = None
+            layout_analyze_ms = 0.0
             probe_json = work_path / "layout_probe.json"
             if probe_enabled and probe_json.exists():
                 try:
                     import json
 
                     snapshots = json.loads(probe_json.read_text(encoding="utf-8"))
+                    analyze_start = time.perf_counter()
                     probe_result = analyze_frame_snapshots(snapshots)
-                except Exception:
+                    layout_analyze_ms = round((time.perf_counter() - analyze_start) * 1000, 3)
+                except Exception:  # noqa: BLE001 - invalid probe output is handled as missing
                     probe_result = None
 
             timeline_manifest: dict | None = None
@@ -457,5 +459,7 @@ class DockerSandboxRunner:
                 duration_seconds=duration,
                 command=cmd,
                 layout_probe=probe_result,
+                layout_analyze_ms=layout_analyze_ms,
+                layout_probe_missing=probe_enabled and probe_result is None,
                 timeline_manifest=timeline_manifest,
             )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -36,9 +37,9 @@ class GraphRuntimeConfig:
     """Runtime feature flags, retry budgets, and thresholds injected into HarnessNodeSet."""
 
     enable_precheck: bool = True
-    enable_layout_probe: bool = False
-    enable_vlm_review: bool = False
-    enable_memory: bool = False
+    enable_layout_probe: bool = True
+    enable_vlm_review: bool = True
+    enable_memory: bool = True
     memory_top_k_pos: int = 2
     memory_top_k_neg: int = 3
     memory_min_relevance: float = 0.25
@@ -46,6 +47,9 @@ class GraphRuntimeConfig:
     cancel_event: threading.Event | None = None
     retry_policy: StageRetryPolicy | None = None
     narration_sync_config: NarrationSyncConfig | None = None
+    task_id: str | None = None
+    scene_id: str | None = None
+    save_io: bool = False
 
 
 def _backup_best_video(video_path: Path, output_dir: Path) -> str | None:
@@ -140,8 +144,7 @@ class HarnessNodeSet:
         mem_ctx = state.get("retrieved_memory_context", "").strip()
         if mem_ctx:
             user_content = (
-                f"{user_content}\n\n"
-                f"Apply these lessons retrieved from episodic memory:\n{mem_ctx}"
+                f"{user_content}\n\nApply these lessons retrieved from episodic memory:\n{mem_ctx}"
             )
         nar_ctx = state.get("narration_context", "").strip()
         if nar_ctx:
@@ -167,6 +170,9 @@ class HarnessNodeSet:
             "vlm_passed": False,
             "total_prompt_tokens": state.get("total_prompt_tokens", 0) + p_toks,
             "total_completion_tokens": state.get("total_completion_tokens", 0) + c_toks,
+            "_io_payload": {"messages": messages, "raw_response": raw_text}
+            if self.config.save_io
+            else None,
         }
 
     def precheck(self, state: HarnessState) -> dict[str, Any]:
@@ -181,6 +187,7 @@ class HarnessNodeSet:
             return {
                 "precheck_passed": True,
                 "precheck_ms_total": ms_total,
+                "precheck_warnings": [w.model_dump() for w in res.warnings],
             }
 
         attempt = state.get("attempt", 0) + 1
@@ -209,11 +216,16 @@ class HarnessNodeSet:
             "last_error": res.formatted_feedback,
             "history": history,
             "stage_failures": failures,
-            "budget_exhausted_reason": reason if not can_retry else state.get("budget_exhausted_reason", ""),
+            "budget_exhausted_reason": reason
+            if not can_retry
+            else state.get("budget_exhausted_reason", ""),
         }
 
     def render(self, state: HarnessState) -> dict[str, Any]:
         """Render the scene inside Docker sandbox and verify geometry & duration."""
+        self.last_layout_analyze_ms = 0.0
+        self.last_duration_check_ms = 0.0
+        self.last_duration_checked = False
         attempt = state.get("attempt", 0) + 1
         output_dir = Path(state["output_dir"])
         probe_on = state.get("enable_layout_probe", self.config.enable_layout_probe)
@@ -232,6 +244,7 @@ class HarnessNodeSet:
             enable_layout_probe=probe_on,
             **run_kwargs,
         )
+        self.last_layout_analyze_ms = float(getattr(result, "layout_analyze_ms", 0.0) or 0.0)
 
         history = list(state.get("history", []))
 
@@ -267,7 +280,7 @@ class HarnessNodeSet:
         raw_manifest = getattr(result, "timeline_manifest", None)
         payload = state.get("narration_beats_payload") or {}
         expected_ids: set[int] = set()
-        for k in (payload.get("beats") or {}):
+        for k in payload.get("beats") or {}:
             try:
                 expected_ids.add(int(k))
             except (TypeError, ValueError):
@@ -300,6 +313,25 @@ class HarnessNodeSet:
                 }
 
         probe = result.layout_probe
+        if probe_on and (getattr(result, "layout_probe_missing", False) or probe is None):
+            history.append(
+                {
+                    "attempt": attempt,
+                    "stage": "layout_probe",
+                    "success": False,
+                    "error_summary": "Layout probe result missing or invalid",
+                }
+            )
+            return {
+                "attempt": attempt,
+                "status": "failed_max_retries",
+                "layout_passed": False,
+                "video_path": str(result.video_path) if result.video_path else None,
+                "last_error": "Layout probe result missing or invalid",
+                "visual_status": "ungraded",
+                "history": history,
+                **best_updates,
+            }
         if probe_on and probe is not None and not probe.passed:
             catches = state.get("layout_probe_catches", 0) + 1
             history.append(
@@ -334,41 +366,49 @@ class HarnessNodeSet:
             }
 
         layout_status: bool | None = True if probe_on else None
-        if has_complete_timeline and sync_cfg.overflow_policy == "retry" and isinstance(raw_manifest, dict):
+        if (
+            has_complete_timeline
+            and sync_cfg.overflow_policy == "retry"
+            and isinstance(raw_manifest, dict)
+        ):
             entries = parse_deduplicated_entries(raw_manifest)
+            self.last_duration_checked = True
+            duration_start = time.perf_counter()
             overflow_msgs = detect_timeline_overflows(entries, config=sync_cfg)
+            self.last_duration_check_ms += round((time.perf_counter() - duration_start) * 1000, 3)
             if overflow_msgs:
-                failures, can_retry, _ = self._record_stage_failure(state, "duration", attempt)
-                if can_retry:
-                    mismatch_msg = (
-                        "Audio-video beat overflow detected:\n"
-                        + "\n".join(f"- {m}" for m in overflow_msgs)
-                        + "\nShorten animations inside those `with self.narration_beat(i):` blocks."
-                    )
-                    history.append(
-                        {
-                            "attempt": attempt,
-                            "stage": "render",
-                            "success": False,
-                            "layout_passed": layout_status,
-                            "exit_code": result.exit_code,
-                            "timed_out": False,
-                            "duration_seconds": result.duration_seconds,
-                            "error_summary": mismatch_msg,
-                            "video_path": str(result.video_path) if result.video_path else None,
-                        }
-                    )
-                    return {
+                failures, can_retry, reason = self._record_stage_failure(state, "duration", attempt)
+                mismatch_msg = (
+                    "Audio-video beat overflow detected:\n"
+                    + "\n".join(f"- {m}" for m in overflow_msgs)
+                    + "\nShorten animations inside those `with self.narration_beat(i):` blocks."
+                )
+                history.append(
+                    {
                         "attempt": attempt,
-                        "status": "duration_mismatch",
+                        "stage": "render",
+                        "success": False,
                         "layout_passed": layout_status,
-                        "last_error": mismatch_msg,
+                        "exit_code": result.exit_code,
+                        "timed_out": False,
+                        "duration_seconds": result.duration_seconds,
+                        "error_summary": mismatch_msg,
                         "video_path": str(result.video_path) if result.video_path else None,
-                        "timeline_manifest": manifest_for_state,
-                        "history": history,
-                        "stage_failures": failures,
-                        **best_updates,
                     }
+                )
+                return {
+                    "attempt": attempt,
+                    "status": "duration_mismatch" if can_retry else "failed_max_retries",
+                    "duration_failed": True,
+                    "layout_passed": layout_status,
+                    "last_error": mismatch_msg,
+                    "video_path": str(result.video_path) if result.video_path else None,
+                    "timeline_manifest": manifest_for_state,
+                    "history": history,
+                    "stage_failures": failures,
+                    "budget_exhausted_reason": reason if not can_retry else "",
+                    **best_updates,
+                }
 
         target_dur = state.get("target_duration_sec")
         if (
@@ -377,40 +417,44 @@ class HarnessNodeSet:
             and target_dur > 0
             and result.video_path is not None
         ):
+            self.last_duration_checked = True
+            duration_start = time.perf_counter()
             actual_dur = probe_media_duration(
                 result.video_path, sandbox_image=self.runner.config.image
             )
+            self.last_duration_check_ms += round((time.perf_counter() - duration_start) * 1000, 3)
             if actual_dur > 0 and abs(actual_dur - target_dur) > max(2.5, target_dur * 0.25):
-                failures, can_retry, _ = self._record_stage_failure(state, "duration", attempt)
-                if can_retry:
-                    mismatch_msg = (
-                        f"Audio-video duration mismatch: rendered video is {actual_dur:.2f}s "
-                        f"vs narration {target_dur:.2f}s (diff {actual_dur - target_dur:+.2f}s). "
-                        f"Adjust run_time and self.wait() durations to stay within +/-25% of {target_dur:.2f}s."
-                    )
-                    history.append(
-                        {
-                            "attempt": attempt,
-                            "stage": "render",
-                            "success": False,
-                            "layout_passed": layout_status,
-                            "exit_code": result.exit_code,
-                            "timed_out": False,
-                            "duration_seconds": result.duration_seconds,
-                            "error_summary": mismatch_msg,
-                            "video_path": str(result.video_path),
-                        }
-                    )
-                    return {
+                failures, can_retry, reason = self._record_stage_failure(state, "duration", attempt)
+                mismatch_msg = (
+                    f"Audio-video duration mismatch: rendered video is {actual_dur:.2f}s "
+                    f"vs narration {target_dur:.2f}s (diff {actual_dur - target_dur:+.2f}s). "
+                    f"Adjust run_time and self.wait() durations to stay within +/-25% of {target_dur:.2f}s."
+                )
+                history.append(
+                    {
                         "attempt": attempt,
-                        "status": "duration_mismatch",
+                        "stage": "render",
+                        "success": False,
                         "layout_passed": layout_status,
-                        "last_error": mismatch_msg,
+                        "exit_code": result.exit_code,
+                        "timed_out": False,
+                        "duration_seconds": result.duration_seconds,
+                        "error_summary": mismatch_msg,
                         "video_path": str(result.video_path),
-                        "history": history,
-                        "stage_failures": failures,
-                        **best_updates,
                     }
+                )
+                return {
+                    "attempt": attempt,
+                    "status": "duration_mismatch" if can_retry else "failed_max_retries",
+                    "duration_failed": True,
+                    "layout_passed": layout_status,
+                    "last_error": mismatch_msg,
+                    "video_path": str(result.video_path),
+                    "history": history,
+                    "stage_failures": failures,
+                    "budget_exhausted_reason": reason if not can_retry else "",
+                    **best_updates,
+                }
 
         history.append(
             {
@@ -441,7 +485,11 @@ class HarnessNodeSet:
         """Extract settled keyframes and evaluate visual quality via VLM."""
         video_path_str = state.get("video_path")
         if not video_path_str:
-            return {"status": "succeeded", "vlm_passed": True}
+            return {
+                "status": "failed_max_retries",
+                "vlm_passed": False,
+                "visual_status": "ungraded",
+            }
 
         rubric = str(state.get("vlm_rubric", "") or "").strip()
         review_extra: dict[str, Any] = {"rubric": rubric} if rubric else {}
@@ -466,7 +514,7 @@ class HarnessNodeSet:
         c_total = state.get("total_completion_tokens", 0) + vlm_res.completion_tokens
 
         best_updates: dict[str, Any] = {}
-        if not vlm_res.skipped:
+        if not vlm_res.skipped and vlm_res.score is not None:
             prev_best = state.get("best_vlm_score")
             if prev_best is None or vlm_res.score >= prev_best:
                 backup = _backup_best_video(Path(video_path_str), Path(state["output_dir"]))
@@ -482,30 +530,42 @@ class HarnessNodeSet:
             return {
                 "status": "succeeded",
                 "vlm_passed": True,
+                "vlm_skipped": vlm_res.skipped,
+                "visual_status": "ungraded" if vlm_res.skipped else "passed",
                 "last_vlm_score": vlm_res.score,
                 "total_prompt_tokens": p_total,
                 "total_completion_tokens": c_total,
                 "history": history,
+                "_io_payload": vlm_res.io_payload if self.config.save_io else None,
                 **best_updates,
             }
 
-        rejections = state.get("vlm_rejections", 0) + 1
+        rejections = state.get("vlm_rejections", 0) + (0 if vlm_res.skipped else 1)
         failures, can_retry, reason = self._record_stage_failure(
             state,
             "vlm",
             state["attempt"],
             total_tokens=p_total + c_total,
         )
-        status = "vlm_failed" if can_retry else "failed_max_retries"
+        status = (
+            "failed_max_retries"
+            if vlm_res.skipped
+            else "vlm_failed"
+            if can_retry
+            else "failed_max_retries"
+        )
         return {
             "status": status,
             "vlm_passed": False,
+            "vlm_skipped": vlm_res.skipped,
+            "visual_status": "ungraded" if vlm_res.skipped else "failed",
             "vlm_rejections": rejections,
             "last_vlm_score": vlm_res.score,
             "last_error": vlm_res.formatted_feedback,
             "total_prompt_tokens": p_total,
             "total_completion_tokens": c_total,
             "history": history,
+            "_io_payload": vlm_res.io_payload if self.config.save_io else None,
             "stage_failures": failures,
             "budget_exhausted_reason": (
                 reason if not can_retry else state.get("budget_exhausted_reason", "")
@@ -526,9 +586,9 @@ class HarnessNodeSet:
         style_ctx = state.get("style_context", "").strip()
         if style_ctx:
             user_msg = f"{user_msg}\n\n{style_ctx}"
-        prior_failures = [
-            h for h in state.get("history", [])[:-1] if h.get("success") is False
-        ][-2:]
+        prior_failures = [h for h in state.get("history", [])[:-1] if h.get("success") is False][
+            -2:
+        ]
         if prior_failures:
             hist_lines = ["Previous failed attempts (do NOT regress earlier fixes):"]
             for h in prior_failures:
@@ -551,6 +611,9 @@ class HarnessNodeSet:
             "vlm_passed": False,
             "total_prompt_tokens": state.get("total_prompt_tokens", 0) + p_toks,
             "total_completion_tokens": state.get("total_completion_tokens", 0) + c_toks,
+            "_io_payload": {"messages": messages, "raw_response": raw_text}
+            if self.config.save_io
+            else None,
         }
 
     def distill_memory(self, state: HarnessState) -> dict[str, Any]:

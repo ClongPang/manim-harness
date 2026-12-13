@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -61,8 +61,8 @@ def check_out_of_bounds(
     frame_half_w: float = DEFAULT_FRAME_HALF_W,
     frame_half_h: float = DEFAULT_FRAME_HALF_H,
     margin: float = 0.05,
-    frame_bounds: Optional[tuple[float, float, float, float]] = None,
-) -> Optional[str]:
+    frame_bounds: tuple[float, float, float, float] | None = None,
+) -> str | None:
     """Return directional shift suggestion if a box exceeds safe frame bounds."""
     xmin, ymin, xmax, ymax = box
     if frame_bounds is not None:
@@ -236,8 +236,10 @@ def analyze_frame_snapshots(
 
     capped = violations[:max_reported]
     lines = [
-        f"Deterministic geometry layout probe detected {len(violations)} layout issue(s) "
-        f"across {len(snapshots)} rest frame(s):"
+        (
+            f"Deterministic geometry layout probe detected {len(violations)} layout issue(s) "
+            f"across {len(snapshots)} rest frame(s):"
+        )
     ]
     for v in capped:
         lines.append(f"- [{v.type}] {v.detail} Fix: {v.suggestion}")

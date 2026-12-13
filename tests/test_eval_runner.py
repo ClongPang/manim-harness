@@ -18,6 +18,7 @@ from manim_harness.eval.runner import (
     render_comparison_markdown,
     run_benchmark,
 )
+from manim_harness.sandbox.docker_runner import DockerSandboxRunner, SandboxConfig
 from manim_harness.verify.vlm_reviewer import VLMReviewResult
 
 
@@ -80,54 +81,34 @@ def test_load_manibench_pilot_dataset() -> None:
 
 def test_run_benchmark_resume_and_incremental_checkpoint(tmp_path: Path) -> None:
     tasks = [
-        BenchmarkTask(id="t1", difficulty="easy", category="a", prompt="p1"),
-        BenchmarkTask(id="t2", difficulty="easy", category="a", prompt="p2"),
-        BenchmarkTask(id="t3", difficulty="easy", category="a", prompt="p3"),
+        BenchmarkTask(id=f"t{i}", difficulty="easy", category="a", prompt=f"p{i}")
+        for i in range(1, 4)
     ]
-    ok = TaskEvalResult(
-        task_id="t1", difficulty="easy", category="a", status="succeeded",
-        passed=True, passed_at_1=True, attempts=1,
-    )
-    err = TaskEvalResult(
-        task_id="t2", difficulty="easy", category="a", status="error",
-        passed=False, passed_at_1=False, attempts=0, last_error="boom",
-    )
-    seeded = EvalSummary(
-        variant="v0", model="m", total_tasks=2, passed_count=1, pass_at_1_count=1,
-        pass_at_1_rate=0.5, pass_overall_rate=0.5, avg_attempts=0.5,
-        total_precheck_catches=0, avg_precheck_ms=0.0, avg_render_seconds=0.0,
-        total_prompt_tokens=0, total_completion_tokens=0, results=[ok, err],
-    )
-    (tmp_path / "v0").mkdir()
-    (tmp_path / "v0" / "summary.json").write_text(seeded.model_dump_json(), encoding="utf-8")
-
-    executed: list[str] = []
+    calls: list[str] = []
+    failed_once = False
 
     def fake_pipeline(**kwargs):
-        executed.append(kwargs["prompt"])
-        return {
-            "status": "succeeded",
-            "attempt": 1,
-            "video_path": str(tmp_path / "x.mp4"),
-            "history": [],
-        }
+        nonlocal failed_once
+        calls.append(kwargs["prompt"])
+        if kwargs["prompt"] == "p2" and not failed_once:
+            failed_once = True
+            raise RuntimeError("temporary error")
+        return {"status": "succeeded", "attempt": 1, "video_path": None, "history": []}
 
-    summary = run_benchmark(
-        tasks=tasks,
-        output_dir=tmp_path,
-        runner=MagicMock(),
-        llm_client=MagicMock(),
-        variant="v0",
-        pipeline_fn=fake_pipeline,
-        resume=True,
+    runner = DockerSandboxRunner(SandboxConfig())
+    first = run_benchmark(
+        tasks, tmp_path, runner, model="m", run_id="run1", pipeline_fn=fake_pipeline
     )
-
-    assert executed == ["p2", "p3"]
-    assert [r.task_id for r in summary.results] == ["t1", "t2", "t3"]
-    assert summary.total_tasks == 3
-    assert summary.passed_count == 3
-    persisted = json.loads((tmp_path / "v0" / "summary.json").read_text(encoding="utf-8"))
-    assert len(persisted["results"]) == 3
+    assert first.total_tasks == 3
+    assert first.results[1].status == "error"
+    assert len(json.loads((tmp_path / "run1" / "summary.json").read_text())["results"]) == 3
+    calls.clear()
+    resumed = run_benchmark(
+        tasks, tmp_path, runner, model="m", run_id="run1", pipeline_fn=fake_pipeline, resume=True
+    )
+    assert calls == ["p2"]
+    assert resumed.passed_count == 3
+    assert (tmp_path / "run1" / "run_meta.json").is_file()
 
 
 def test_run_benchmark_aggregates_metrics_and_writes_reports(tmp_path: Path) -> None:
@@ -186,11 +167,11 @@ def test_run_benchmark_aggregates_metrics_and_writes_reports(tmp_path: Path) -> 
     summary = run_benchmark(
         tasks=tasks,
         output_dir=tmp_path,
-        runner=MagicMock(),
+        runner=DockerSandboxRunner(SandboxConfig()),
         llm_client=MagicMock(),
         model="deepseek/deepseek-chat",
         enable_precheck=True,
-        variant="v1",
+        run_id="run1",
         pipeline_fn=fake_pipeline,
     )
 
@@ -206,13 +187,13 @@ def test_run_benchmark_aggregates_metrics_and_writes_reports(tmp_path: Path) -> 
     assert summary.total_prompt_tokens == 750
     assert summary.total_completion_tokens == 1050
 
-    summary_json = tmp_path / "v1" / "summary.json"
-    report_md = tmp_path / "v1" / "report.md"
+    summary_json = tmp_path / "run1" / "summary.json"
+    report_md = tmp_path / "run1" / "report.md"
     assert summary_json.exists()
     assert report_md.exists()
     loaded = json.loads(summary_json.read_text(encoding="utf-8"))
     assert loaded["total_precheck_catches"] == 2
-    assert "Zero-Overlap Rate**: N/A" in report_md.read_text(encoding="utf-8")
+    assert "Pipeline Overall Pass" in report_md.read_text(encoding="utf-8")
 
 
 def test_render_comparison_markdown() -> None:
@@ -285,9 +266,9 @@ def test_run_benchmark_isolates_task_exception(tmp_path: Path) -> None:
     summary = run_benchmark(
         tasks=tasks,
         output_dir=tmp_path,
-        runner=MagicMock(),
+        runner=DockerSandboxRunner(SandboxConfig()),
         llm_client=MagicMock(),
-        variant="v3",
+        run_id="run1",
         model="deepseek/deepseek-flash",
         pipeline_fn=fake_pipeline,
     )
@@ -301,8 +282,8 @@ def test_run_benchmark_isolates_task_exception(tmp_path: Path) -> None:
     assert "RuntimeError: peer closed connection" in summary.results[0].last_error
     assert summary.results[1].task_id == "t2"
     assert summary.results[1].status == "succeeded"
-    assert (tmp_path / "v3" / "summary.json").exists()
-    assert (tmp_path / "v3" / "report.md").exists()
+    assert (tmp_path / "run1" / "summary.json").exists()
+    assert (tmp_path / "run1" / "report.md").exists()
 
 
 def test_render_ablation_markdown_and_load_summaries(tmp_path: Path) -> None:
@@ -335,7 +316,9 @@ def test_render_ablation_markdown_and_load_summaries(tmp_path: Path) -> None:
                     precheck_catches=1 if variant in {"v1", "v2", "v3"} and idx == 2 else 0,
                     layout_probe_catches=1 if variant == "v2" and idx == 2 else 0,
                     zero_overlap=(passed if variant in {"v2", "v3"} else None),
-                    vlm_rejections=0 if variant == "v3" else (1 if variant == "v2" and idx == 2 else 0),
+                    vlm_rejections=0
+                    if variant == "v3"
+                    else (1 if variant == "v2" and idx == 2 else 0),
                     vlm_score=vlm_score,
                     memory_hits=2 if variant == "v3" else 0,
                     memory_saved=1 if variant == "v3" else 0,
@@ -364,7 +347,9 @@ def test_render_ablation_markdown_and_load_summaries(tmp_path: Path) -> None:
             ),
             total_vlm_rejections=sum(r.vlm_rejections for r in results),
             avg_vlm_score=(
-                round(sum(r.vlm_score for r in results if r.vlm_score is not None) / len(results), 2)
+                round(
+                    sum(r.vlm_score for r in results if r.vlm_score is not None) / len(results), 2
+                )
                 if variant in {"v2", "v3"}
                 else None
             ),
@@ -444,7 +429,9 @@ def test_grade_summary_with_vlm_backfills_baseline_scores(tmp_path: Path) -> Non
             ),
         ],
     )
-    (tmp_path / "v0" / "summary.json").write_text(v0_summary.model_dump_json(indent=2), encoding="utf-8")
+    (tmp_path / "v0" / "summary.json").write_text(
+        v0_summary.model_dump_json(indent=2), encoding="utf-8"
+    )
 
     v2_dir = tmp_path / "v2"
     v2_dir.mkdir(parents=True)
@@ -515,7 +502,9 @@ def test_grade_summary_with_vlm_backfills_baseline_scores(tmp_path: Path) -> Non
 
     # judge.json is written separately and raw summary.json is preserved untouched
     assert (tmp_path / "v0" / "judge.json").is_file()
-    raw_v0 = EvalSummary.model_validate_json((tmp_path / "v0" / "summary.json").read_text(encoding="utf-8"))
+    raw_v0 = EvalSummary.model_validate_json(
+        (tmp_path / "v0" / "summary.json").read_text(encoding="utf-8")
+    )
     assert raw_v0.visual_pass_rate is None
     assert raw_v0.results[0].vlm_score is None
 
@@ -579,10 +568,14 @@ def test_wilson_ci_and_force_regrade_under_external_judge(tmp_path: Path) -> Non
 
     mock_judge = MagicMock()
     mock_judge.model = "gemini/gemini-2.5-flash"
-    mock_judge.review.return_value = VLMReviewResult(passed=False, score=6, issues=["Missing arrow"])
+    mock_judge.review.return_value = VLMReviewResult(
+        passed=False, score=6, issues=["Missing arrow"]
+    )
 
     # force=False preserves existing v2 score; force=True re-grades under external judge
-    kept = grade_summary_with_vlm(v2_summary.model_copy(deep=True), tasks_by_id, mock_judge, tmp_path, force=False)
+    kept = grade_summary_with_vlm(
+        v2_summary.model_copy(deep=True), tasks_by_id, mock_judge, tmp_path, force=False
+    )
     assert kept.results[0].vlm_score == 9
     assert mock_judge.review.call_count == 0
 
@@ -619,10 +612,48 @@ def test_effective_avg_visual_score_locks_denominator_to_all_tasks() -> None:
         total_prompt_tokens=100,
         total_completion_tokens=200,
         results=[
-            TaskEvalResult(task_id="t1", difficulty="easy", category="m", status="succeeded", passed=True, passed_at_1=False, attempts=2, vlm_score=8, visual_passed=True),
-            TaskEvalResult(task_id="t2", difficulty="easy", category="m", status="succeeded", passed=True, passed_at_1=False, attempts=2, vlm_score=8, visual_passed=True),
-            TaskEvalResult(task_id="t3", difficulty="hard", category="m", status="failed_max_retries", passed=False, passed_at_1=False, attempts=3, vlm_score=None),
-            TaskEvalResult(task_id="t4", difficulty="hard", category="m", status="error", passed=False, passed_at_1=False, attempts=0, vlm_score=None),
+            TaskEvalResult(
+                task_id="t1",
+                difficulty="easy",
+                category="m",
+                status="succeeded",
+                passed=True,
+                passed_at_1=False,
+                attempts=2,
+                vlm_score=8,
+                visual_passed=True,
+            ),
+            TaskEvalResult(
+                task_id="t2",
+                difficulty="easy",
+                category="m",
+                status="succeeded",
+                passed=True,
+                passed_at_1=False,
+                attempts=2,
+                vlm_score=8,
+                visual_passed=True,
+            ),
+            TaskEvalResult(
+                task_id="t3",
+                difficulty="hard",
+                category="m",
+                status="failed_max_retries",
+                passed=False,
+                passed_at_1=False,
+                attempts=3,
+                vlm_score=None,
+            ),
+            TaskEvalResult(
+                task_id="t4",
+                difficulty="hard",
+                category="m",
+                status="error",
+                passed=False,
+                passed_at_1=False,
+                attempts=0,
+                vlm_score=None,
+            ),
         ],
     )
     # (8 + 8 + 0 + 0) / 4 = 4.00, not 8.00

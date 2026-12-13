@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
+
+from manim_harness.agent.trajectory import TrajectoryAttribution
 
 
 class BenchmarkTask(BaseModel):
@@ -71,12 +75,21 @@ class TaskEvalResult(BaseModel):
     last_error: str = ""
     render_passed: bool | None = None
     visual_passed: bool | None = None
+    visual_status: Literal["passed", "failed", "ungraded"] = "ungraded"
+    judge_reason: str | None = None
+    trajectory_path: str | None = None
+    previous_trajectory_paths: list[str] = Field(default_factory=list)
+    attribution: TrajectoryAttribution | None = None
+    code_identity: str | None = None
+    transport_retries: int = 0
+    stage_latency_ms: dict[str, float] = Field(default_factory=dict)
+    stage_tokens: dict[str, int] = Field(default_factory=dict)
 
 
 class EvalSummary(BaseModel):
     """Aggregated benchmark summary metrics for one harness variant."""
 
-    variant: str
+    variant: str | None = None
     model: str
     total_tasks: int
     passed_count: int
@@ -102,6 +115,20 @@ class EvalSummary(BaseModel):
     memory_frozen: bool | None = None
     memory_entries_at_start: int | None = None
     results: list[TaskEvalResult] = Field(default_factory=list)
+    run_id: str | None = None
+    created_at: float | None = None
+    git_sha: str | None = None
+    worktree_diff_hash: str | None = None
+    memory_db_fingerprint: str | None = None
+    code_identities: list[str] = Field(default_factory=list)
+    config_snapshot: dict = Field(default_factory=dict)
+    task_content_hashes: dict[str, str] = Field(default_factory=dict)
+    failure_category_counts: dict[str, int] = Field(default_factory=dict)
+    recovered_stage_counts: dict[str, int] = Field(default_factory=dict)
+    diagnostic_flag_counts: dict[str, int] = Field(default_factory=dict)
+    stage_latency_ms: dict[str, float] = Field(default_factory=dict)
+    stage_tokens: dict[str, int] = Field(default_factory=dict)
+    gateway_stats: dict = Field(default_factory=dict)
 
 
 class TaskJudgeResult(BaseModel):
@@ -112,6 +139,8 @@ class TaskJudgeResult(BaseModel):
     visual_passed: bool = False
     vlm_score: int = 0
     reason: str = ""
+    video_sha256: str | None = None
+    prompt_rubric_hash: str | None = None
 
 
 class VariantJudgeSummary(BaseModel):
@@ -126,3 +155,5 @@ class VariantJudgeSummary(BaseModel):
     visual_pass_rate: float
     avg_vlm_score: float
     results: list[TaskJudgeResult] = Field(default_factory=list)
+    judge_protocol_hash: str | None = None
+    min_score: int | None = None

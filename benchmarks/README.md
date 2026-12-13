@@ -26,18 +26,11 @@ uv run --with pyarrow python scripts/import_manimbench_v1.py \
 ### Usage
 
 ```bash
-# Hard subset
-uv run manim-harness eval --benchmark benchmarks/manim_bench_v1.json --variant v3 --difficulty hard --out eval_outputs_v1
-
-# First 20 tasks, resumable (skips completed non-error tasks recorded in summary.json)
-uv run manim-harness eval --benchmark benchmarks/manim_bench_v1.json --variant v0 --offset 0 --limit 20 --resume --out eval_outputs_v1
-
-# Filter by category or specific task IDs
+uv run manim-harness eval --benchmark benchmarks/manim_bench_v1.json --difficulty hard --run-name v1_hard
+uv run manim-harness eval --benchmark benchmarks/manim_bench_v1.json --offset 0 --limit 20 --run-name v1_first20
+uv run manim-harness eval --benchmark benchmarks/manim_bench_v1.json --offset 0 --limit 20 --run-name v1_first20 --resume
 uv run manim-harness eval --benchmark benchmarks/manim_bench_v1.json --category plotting_axes
-uv run manim-harness eval --benchmark benchmarks/manim_bench_v1.json --task-id mb001_show_increasing_subsets_scene
-
-# Offline VLM grading of baselines
-uv run manim-harness report --out eval_outputs_v1 --grade-baseline --benchmark benchmarks/manim_bench_v1.json
+uv run manim-harness report eval_outputs/v1_hard --grade --judge-model gemini/gemini-2.5-flash
 ```
 
 ## `manibench_pilot.json`
@@ -45,35 +38,33 @@ uv run manim-harness report --out eval_outputs_v1 --grade-baseline --benchmark b
 - **Source**: `nabin2004/ManiBench` Pilot dataset (schema v2.0, 12 problems `MB-001`..`MB-012`), MIT license.
 - **Difficulty mapping**: level <=2 -> easy (2), level 3 -> medium (5), level >=4 -> hard (5); original level kept in `source_type`.
 - **Rubric fields**: `pedagogical_intent`, `required_visual_events` (critical ones prefixed `[CRITICAL]`), `coverage_requirements`, `common_failure_modes`, `version_conflict_notes`.
-- **Automatic VLM rubric injection**: when a task has rubric fields, `report --grade-baseline` / `--grade-all` passes `BenchmarkTask.format_vlm_rubric()` to the offline VLM judge (so the judge checks required visual events without leaking ground-truth rubrics into the generator/in-loop reviewer during `eval`). Tasks without rubric fields (mini, v1) behave identically.
+- **Automatic VLM rubric injection**: when a task has rubric fields, `report <run_dir> --grade` passes `BenchmarkTask.format_vlm_rubric()` to the offline VLM judge (so the judge checks required visual events without leaking ground-truth rubrics into the generator/in-loop reviewer during `eval`). Tasks without rubric fields (mini, v1) behave identically.
 
 ```bash
 python3 scripts/import_manibench.py --input path/to/ManiBench_Pilot_Dataset.json --output benchmarks/manibench_pilot.json
-uv run manim-harness eval --benchmark benchmarks/manibench_pilot.json --variant all --out eval_outputs_manibench --fresh-memory
-uv run manim-harness report --out eval_outputs_manibench --grade-baseline --benchmark benchmarks/manibench_pilot.json
+uv run manim-harness eval --benchmark benchmarks/manibench_pilot.json --fresh-memory --run-name manibench_pilot
+uv run manim-harness report eval_outputs/manibench_pilot --grade --judge-model gemini/gemini-2.5-flash
 ```
 
-## Leak-Free Evaluation Protocol (`EMB@K` + Heterogeneous Judge)
-
-To avoid **judge == player** bias and **same-task memory leakage**, run held-out split evaluation with a frozen memory snapshot and an independent external judge:
+## Leak-Free Evaluation Protocol
 
 ```bash
-# 1. Warm up episodic memory on the first 40 tasks of ManimBench v1
+# Warm up episodic memory on the first 40 tasks.
 uv run manim-harness eval --benchmark benchmarks/manim_bench_v1.json \
-  --variant v3 --offset 0 --limit 40 --fresh-memory \
-  --memory-db data/emb_v1_40.db --out eval_v1_warmup
+  --offset 0 --limit 40 --fresh-memory --memory-db data/emb_v1_40.db \
+  --run-name v1_warmup
 
-# 2. Evaluate V0..V3 on the held-out 60 tasks using the FROZEN memory snapshot (read-only)
+# Evaluate the held-out 60 tasks with frozen memory.
 uv run manim-harness eval --benchmark benchmarks/manim_bench_v1.json \
-  --variant all --offset 40 --limit 60 --resume \
-  --memory-db data/emb_v1_40.db --freeze-memory --out eval_v1_heldout
+  --offset 40 --limit 60 --memory-db data/emb_v1_40.db --freeze-memory \
+  --run-name v1_heldout
 
-# 3. Re-grade ALL variants (v0..v3) with an independent heterogeneous VLM judge (outputs 95% Wilson CI)
-uv run manim-harness report --out eval_v1_heldout \
-  --benchmark benchmarks/manim_bench_v1.json \
-  --grade-all --judge-model gemini/gemini-2.5-flash --judge-api-key "$GEMINI_API_KEY"
+# Score rendered videos with an independent model.
+uv run manim-harness report eval_outputs/v1_heldout --grade \
+  --judge-model gemini/gemini-2.5-flash --judge-api-key "$GEMINI_API_KEY"
+
+# Compare two runs aligned by task ID, content hash, and acceptance/judge protocol.
+uv run manim-harness report --compare eval_outputs/v1_heldout_a eval_outputs/v1_heldout_b
 ```
 
-### Reporting Guarantees
-- **Locked Denominator `N`**: `Visual Pass`, `Render Pass`, and `Avg Visual Score` always divide by all `N` benchmark tasks (infra errors and ungraded tasks count as `0`), preventing inflated pass rates.
-- **Mixed-Judge Warning**: If variants in `ablation_report.md` were scored by different judges (e.g., `V0/V1` offline vs. `V2/V3` in-loop), `report` emits a warning banner; run `report --grade-all --judge-model <model>` to align all variants under one external judge.
+`run_meta.json` locks the ordered task set, content hashes, model, effective harness settings, code identity, and frozen memory fingerprint. Operational flags (`--fresh-memory` on initial run, `--save-io`, and gateway retry policies) do not break `--resume`, while contract fields are strictly enforced. Visual metrics use all N tasks as denominator; ungraded tasks count as zero.

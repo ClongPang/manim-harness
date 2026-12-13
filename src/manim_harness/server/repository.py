@@ -154,7 +154,7 @@ class JobRepository:
                     rec = JobRecord(
                         job_id=jid,
                         prompt=str(data.get("prompt", "")),
-                        variant=str(data.get("variant", "v3")),
+                        variant=str(data.get("variant", "full")),
                         num_scenes=int(data.get("num_scenes", 1)),
                         max_concurrency=int(data.get("max_concurrency", 2)),
                         max_retries=int(data.get("max_retries", 3)),

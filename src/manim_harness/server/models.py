@@ -7,7 +7,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -24,7 +24,6 @@ class CreateJobRequest(BaseModel):
     num_scenes: int = Field(default=1, ge=1, le=4)
     max_concurrency: int = Field(default=2, ge=1, le=4)
     max_retries: int = Field(default=3, ge=1, le=5)
-    variant: Literal["v0", "v1", "v2", "v3"] = "v3"
     model: str | None = None
     enable_narration: bool = False
     tts_voice: str | None = None

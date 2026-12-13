@@ -158,10 +158,10 @@ def test_multi_scene_propagates_one_style_without_changing_task_prompts(tmp_path
     )
 
     assert result.style_guide is not None
-    assert json.loads((tmp_path / "style_guide.json").read_text()) == result.style_guide.model_dump()
-    assert {call["prompt"] for call in received} == {
-        "Explain gradient", "Show gradient descent"
-    }
+    assert (
+        json.loads((tmp_path / "style_guide.json").read_text()) == result.style_guide.model_dump()
+    )
+    assert {call["prompt"] for call in received} == {"Explain gradient", "Show gradient descent"}
     assert len({call["style_context"] for call in received}) == 1
     assert all("#2563EB" in call["style_context"] for call in received)
     assert all("\\nabla f" in call["vlm_rubric"] for call in received)
@@ -222,7 +222,10 @@ def test_probe_video_fps_falls_back_after_invalid_fraction(tmp_path: Path) -> No
         patch(
             "manim_harness.pipeline.multi_scene.subprocess.run",
             side_effect=[
-                MagicMock(returncode=0, stdout='{"streams":[{"avg_frame_rate":"0/0","r_frame_rate":"30/1"}]}'),
+                MagicMock(
+                    returncode=0,
+                    stdout='{"streams":[{"avg_frame_rate":"0/0","r_frame_rate":"30/1"}]}',
+                ),
             ],
         ),
     ):
@@ -268,7 +271,9 @@ def test_run_multi_scene_concurrent_and_stitched(tmp_path: Path) -> None:
             out_dir = kwargs["output_dir"]
             on_event = kwargs.get("on_event")
             if on_event:
-                on_event({"type": "node_update", "node": "generate", "attempt": 1, "status": "pending"})
+                on_event(
+                    {"type": "node_update", "node": "generate", "attempt": 1, "status": "pending"}
+                )
             time.sleep(0.05)
             mp4 = out_dir / "GeneratedScene.mp4"
             mp4.write_bytes(b"mp4-" + kwargs["prompt"].encode("utf-8"))
@@ -301,7 +306,6 @@ def test_run_multi_scene_concurrent_and_stitched(tmp_path: Path) -> None:
         model="deepseek/deepseek-flash",
         num_scenes=3,
         max_concurrency=2,
-        variant="v3",
         on_event=lambda ev: events.append(ev),
         pipeline_fn=fake_pipeline,
         concat_fn=fake_concat,
@@ -402,6 +406,7 @@ def test_style_context_reaches_generation_and_repair_without_rewriting_prompt(
         llm_client=llm,
         max_retries=2,
         enable_precheck=False,
+        enable_layout_probe=False,
     )
     assert state["status"] == "succeeded"
     assert len(llm.messages) == 2
@@ -432,6 +437,7 @@ def test_style_rubric_reaches_existing_vlm_review(tmp_path: Path) -> None:
         llm_client=SingleLLM(),
         vlm_reviewer=reviewer,
         enable_precheck=False,
+        enable_layout_probe=False,
         enable_vlm_review=True,
         vlm_rubric="Shared palette: blue derivative",
     )

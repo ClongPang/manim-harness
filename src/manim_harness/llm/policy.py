@@ -6,7 +6,7 @@ import random
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 import litellm
@@ -52,6 +52,19 @@ class CallTelemetry:
     elapsed_ms: float
     succeeded: bool
     error: str = ""
+    task_id: str | None = None
+    scene_id: str | None = None
+    attempt: int | None = None
+    stage: str | None = None
+
+
+@dataclass(frozen=True)
+class GatewayCallContext:
+    task_id: str | None = None
+    scene_id: str | None = None
+    attempt: int | None = None
+    stage: str | None = None
+    calls: list[CallTelemetry] = field(default_factory=list, compare=False, repr=False)
 
 
 def is_non_retryable(exc: BaseException) -> bool:

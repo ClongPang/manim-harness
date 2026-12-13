@@ -9,8 +9,9 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Optional, Protocol
+from typing import Any, Protocol
 
 from pydantic import BaseModel, Field
 
@@ -55,13 +56,13 @@ class NarrationPlan(BaseModel):
 
     voice: str
     beats: list[NarrationBeat] = Field(default_factory=list)
-    audio_path: Optional[str] = None
+    audio_path: str | None = None
     total_duration_sec: float = 0.0
     prompt_tokens: int = 0
     completion_tokens: int = 0
 
 
-def resolve_tts_voice(prompt: str, voice: Optional[str] = None) -> str:
+def resolve_tts_voice(prompt: str, voice: str | None = None) -> str:
     """Resolve Edge TTS voice identifier, auto-detecting Chinese vs English from prompt."""
     cleaned = (voice or "").strip()
     if cleaned and cleaned.lower() != "auto":
@@ -126,7 +127,7 @@ def format_narration_timing_prompt(
 
 def format_vtt_timestamp(seconds: float) -> str:
     """Format non-negative seconds as a WebVTT timestamp HH:MM:SS.mmm."""
-    ms_total = max(0, int(round(float(seconds) * 1000)))
+    ms_total = max(0, round(float(seconds) * 1000))
     hours, rem = divmod(ms_total, 3_600_000)
     minutes, rem = divmod(rem, 60_000)
     secs, ms = divmod(rem, 1000)
@@ -159,7 +160,7 @@ def render_webvtt(beats: list[NarrationBeat], offset_sec: float = 0.0) -> str:
     return "WEBVTT\n\n" + "\n".join(cues)
 
 
-def _parse_beats_json(raw_text: str) -> Optional[list[dict[str, Any]]]:
+def _parse_beats_json(raw_text: str) -> list[dict[str, Any]] | None:
     text = raw_text.strip()
     match = _FENCED_JSON_RE.search(text)
     if match:
@@ -324,7 +325,7 @@ def stitch_narration_audio(
     output_mp3: Path,
     pause_sec: float = 0.4,
     sandbox_image: str = "manim-harness-sandbox:latest",
-) -> Optional[Path]:
+) -> Path | None:
     """Stitch per-beat MP3 tracks with pause_sec silence between beats into one MP3."""
     existing = [p.resolve() for p in beat_paths if p.exists() and p.is_file()]
     if not existing:
@@ -402,7 +403,7 @@ def stitch_narration_audio(
         _run_docker_media_cmd(common_root, cmd_args, sandbox_image=sandbox_image, timeout=60)
         if output_mp3.exists() and output_mp3.stat().st_size > 0:
             return output_mp3
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001, S110 - fall back to the first audio segment
         pass
 
     shutil.copy2(existing[0], output_mp3)
@@ -415,13 +416,13 @@ def build_narration_plan(
     output_dir: Path,
     llm_client: _LLMCompleteClient,
     model: str,
-    voice: Optional[str] = None,
+    voice: str | None = None,
     pause_sec: float = 0.4,
     max_beats: int = 4,
     sandbox_image: str = "manim-harness-sandbox:latest",
-    synth_fn: Optional[Callable[[str, str, Path], Path]] = None,
-    duration_fn: Optional[Callable[[Path], float]] = None,
-    stitch_fn: Optional[Callable[[list[Path], Path, float], Optional[Path]]] = None,
+    synth_fn: Callable[[str, str, Path], Path] | None = None,
+    duration_fn: Callable[[Path], float] | None = None,
+    stitch_fn: Callable[[list[Path], Path, float], Path | None] | None = None,
 ) -> NarrationPlan:
     """Plan narration beats, synthesize Edge TTS audio, and derive Manim timing constraints."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -491,7 +492,7 @@ def mux_audio_video(
     audio_path: Path,
     output_path: Path,
     sandbox_image: str = "manim-harness-sandbox:latest",
-) -> Optional[Path]:
+) -> Path | None:
     """Mux stitched voiceover MP3 onto rendered Manim MP4 without clipping speech."""
     v_in = video_path.resolve()
     a_in = audio_path.resolve()
@@ -536,7 +537,7 @@ def mux_audio_video(
         _run_docker_media_cmd(common_root, cmd_args, sandbox_image=sandbox_image, timeout=120)
         if output_path.exists() and output_path.stat().st_size > 0:
             return output_path
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001, S110 - optional mux failure returns None
         pass
 
     return None

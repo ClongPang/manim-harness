@@ -206,9 +206,7 @@ def plan_storyboard(
             dur = max(4, min(30, int(item.get("duration_hint_sec", 8))))
         except (TypeError, ValueError):
             dur = 8
-        specs.append(
-            SceneSpec(index=idx, title=title, prompt=scene_prompt, duration_hint_sec=dur)
-        )
+        specs.append(SceneSpec(index=idx, title=title, prompt=scene_prompt, duration_hint_sec=dur))
 
     while len(specs) < num_scenes:
         idx = len(specs) + 1
@@ -250,14 +248,24 @@ def probe_video_fps(
         return None
 
     probe_args = [
-        "ffprobe", "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=avg_frame_rate,r_frame_rate", "-of", "json",
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=avg_frame_rate,r_frame_rate",
+        "-of",
+        "json",
     ]
     if shutil.which("ffprobe"):
         try:
             proc = subprocess.run(
                 [*probe_args, str(resolved)],
-                capture_output=True, text=True, timeout=20, check=False,
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
             )
             if proc.returncode == 0:
                 fps = _parse_fps(proc.stdout)
@@ -270,11 +278,20 @@ def probe_video_fps(
         try:
             proc = subprocess.run(
                 [
-                    "docker", "run", "--rm", "--network=none",
-                    "-v", f"{resolved.parent}:/work:ro", sandbox_image,
-                    *probe_args, f"/work/{resolved.name}",
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--network=none",
+                    "-v",
+                    f"{resolved.parent}:/work:ro",
+                    sandbox_image,
+                    *probe_args,
+                    f"/work/{resolved.name}",
                 ],
-                capture_output=True, text=True, timeout=30, check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
             )
             if proc.returncode == 0:
                 fps = _parse_fps(proc.stdout)
@@ -302,8 +319,10 @@ def concat_videos(
         shutil.copy2(existing[0], output_path)
         return output_path
 
-    output_fps = fps if fps is not None and fps > 0 else probe_video_fps(
-        existing[0], sandbox_image=sandbox_image
+    output_fps = (
+        fps
+        if fps is not None and fps > 0
+        else probe_video_fps(existing[0], sandbox_image=sandbox_image)
     )
 
     list_file = output_path.parent / "concat_list.txt"
@@ -465,7 +484,10 @@ def run_multi_scene(
     num_scenes: int = 1,
     max_concurrency: int = 2,
     max_retries: int = 3,
-    variant: str = "v3",
+    enable_precheck: bool = True,
+    enable_layout_probe: bool = True,
+    enable_vlm_review: bool = True,
+    enable_memory: bool = True,
     memory_top_k_pos: int = 2,
     memory_top_k_neg: int = 3,
     memory_min_relevance: float = 0.25,
@@ -482,11 +504,6 @@ def run_multi_scene(
     t0 = time.monotonic()
     output_dir.mkdir(parents=True, exist_ok=True)
     client = llm_client or LiteLLMClient()
-    norm_variant = variant.strip().lower()
-    enable_precheck = norm_variant in {"v1", "v2", "v3"}
-    enable_layout_probe = norm_variant in {"v2", "v3"}
-    enable_vlm_review = norm_variant in {"v2", "v3"}
-    enable_memory = norm_variant == "v3"
 
     def _emit(payload: dict[str, Any]) -> None:
         if on_event is not None:
@@ -561,6 +578,8 @@ def run_multi_scene(
                     "enable_layout_probe": enable_layout_probe,
                     "enable_vlm_review": enable_vlm_review,
                     "enable_memory": enable_memory,
+                    "task_id": job_id,
+                    "scene_id": f"scene_{spec.index}",
                     "on_event": _forward_event,
                 }
                 if enable_narration:
@@ -584,6 +603,8 @@ def run_multi_scene(
                     enable_layout_probe=enable_layout_probe,
                     enable_vlm_review=enable_vlm_review,
                     enable_memory=enable_memory,
+                    task_id=job_id,
+                    scene_id=f"scene_{spec.index}",
                     memory_top_k_pos=memory_top_k_pos,
                     memory_top_k_neg=memory_top_k_neg,
                     memory_min_relevance=memory_min_relevance,
@@ -652,18 +673,14 @@ def run_multi_scene(
 
     scene_results.sort(key=lambda s: s.index)
     video_inputs = [
-        Path(s.video_path)
-        for s in scene_results
-        if s.video_path and Path(s.video_path).exists()
+        Path(s.video_path) for s in scene_results if s.video_path and Path(s.video_path).exists()
     ]
 
     final_video: Path | None = None
     if video_inputs:
         _emit({"type": "stitching_started", "job_id": job_id, "count": len(video_inputs)})
         stitcher = concat_fn or (
-            lambda paths, out: concat_videos(
-                paths, out, sandbox_image=runner.config.image
-            )
+            lambda paths, out: concat_videos(paths, out, sandbox_image=runner.config.image)
         )
         final_video = stitcher(video_inputs, output_dir / "final.mp4")
         if final_video is None:
@@ -676,8 +693,10 @@ def run_multi_scene(
         sandbox_image=runner.config.image,
     )
 
-    if cancel_event is not None and cancel_event.is_set() and any(
-        s.status == "cancelled" for s in scene_results
+    if (
+        cancel_event is not None
+        and cancel_event.is_set()
+        and any(s.status == "cancelled" for s in scene_results)
     ):
         overall_status = "cancelled"
     else:

@@ -1,10 +1,12 @@
-"""LangGraph V0/V1/V2/V3 self-healing loop with memory, precheck, layout probe, and VLM."""
+"""LangGraph self-healing loop with memory, precheck, layout probe, and VLM."""
 
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -24,6 +26,15 @@ from manim_harness.agent.nodes import (
 )
 from manim_harness.agent.retry_policy import StageRetryPolicy
 from manim_harness.agent.state import HarnessState
+from manim_harness.agent.trajectory import (
+    ActiveStepTracker,
+    TaskTrajectory,
+    TraceStep,
+    classify_failure,
+    save_attempt_code,
+    save_step_io,
+    write_task_trajectory,
+)
 from manim_harness.audio.timeline import (
     NarrationSyncConfig,
     analyze_timeline_manifest,
@@ -39,10 +50,13 @@ from manim_harness.audio.tts import (
     mux_audio_video,
     resolve_tts_voice,
 )
+from manim_harness.llm.gateway import gateway_call_context
 from manim_harness.memory.episodic_memory import DualChannelMemoryBank
 from manim_harness.precheck.ast_checker import ManimASTPrechecker
 from manim_harness.sandbox.docker_runner import DockerSandboxRunner
 from manim_harness.verify.vlm_reviewer import VLMVisualReviewer
+
+logger = logging.getLogger(__name__)
 
 
 def build_graph(
@@ -52,9 +66,9 @@ def build_graph(
     vlm_reviewer: VLMVisualReviewer | None = None,
     memory_bank: DualChannelMemoryBank | None = None,
     enable_precheck: bool = True,
-    enable_layout_probe: bool = False,
-    enable_vlm_review: bool = False,
-    enable_memory: bool = False,
+    enable_layout_probe: bool = True,
+    enable_vlm_review: bool = True,
+    enable_memory: bool = True,
     memory_top_k_pos: int = 2,
     memory_top_k_neg: int = 3,
     memory_min_relevance: float = 0.25,
@@ -63,8 +77,12 @@ def build_graph(
     freeze_memory: bool = False,
     retry_policy: StageRetryPolicy | None = None,
     narration_sync_config: NarrationSyncConfig | None = None,
+    task_id: str | None = None,
+    scene_id: str | None = None,
+    save_io: bool = False,
+    active_tracker: ActiveStepTracker | None = None,
 ):
-    """Compile the LangGraph self-healing state machine (V0, V1, V2, or V3)."""
+    """Compile the LangGraph self-healing state machine."""
     config = GraphRuntimeConfig(
         enable_precheck=enable_precheck,
         enable_layout_probe=enable_layout_probe,
@@ -77,6 +95,9 @@ def build_graph(
         cancel_event=cancel_event,
         retry_policy=retry_policy,
         narration_sync_config=narration_sync_config,
+        task_id=task_id,
+        scene_id=scene_id,
+        save_io=save_io,
     )
     nodes = HarnessNodeSet(
         runner=runner,
@@ -87,14 +108,178 @@ def build_graph(
         config=config,
     )
 
+    tracker = active_tracker if active_tracker is not None else ActiveStepTracker()
+
+    def instrument(stage: str, fn):
+        def wrapped(state: HarnessState) -> dict[str, Any]:
+            attempt = (
+                state.get("attempt", 0) + 1
+                if stage in {"generate", "fix", "precheck", "render"}
+                else state.get("attempt", 0)
+            )
+            tracker.start(stage, attempt, time.perf_counter())
+            with gateway_call_context(
+                task_id=state.get("task_id"),
+                scene_id=state.get("scene_id"),
+                attempt=attempt,
+                stage=stage,
+            ) as calls:
+                try:
+                    out = fn(state)
+                except Exception as exc:
+                    tracker.failed_step = TraceStep(
+                        step_index=len(state.get("trace_steps", [])) + 1,
+                        attempt=attempt,
+                        stage=stage,
+                        outcome="fail",
+                        error_category=(
+                            "cancelled" if "cancel" in str(exc).lower() else "infra_or_llm"
+                        ),
+                        duration_ms=round((time.perf_counter() - tracker.started_at) * 1000, 3),
+                        prompt_tokens=sum(c.prompt_tokens for c in calls),
+                        completion_tokens=sum(c.completion_tokens for c in calls),
+                        transport_retries=sum(max(0, c.attempts - 1) for c in calls),
+                        gateway_elapsed_ms=round(sum(c.elapsed_ms for c in calls), 3),
+                        detail={"error": f"{type(exc).__name__}: {exc}"},
+                    ).model_dump()
+                    raise
+            elapsed = round((time.perf_counter() - tracker.started_at) * 1000, 3)
+            io_payload = out.pop("_io_payload", None)
+            history = out.get("history", state.get("history", []))
+            last = history[-1] if history else {}
+            status = out.get("status", state.get("status", ""))
+            outcome = "pass"
+            category = None
+            if stage == "precheck" and not out.get("precheck_passed", True):
+                outcome, category = "fail", "ast_precheck"
+            elif stage == "precheck" and out.get("precheck_warnings"):
+                outcome = "warn"
+            elif stage == "render" and not out.get("video_path") and status != "succeeded":
+                outcome = "fail"
+                category = classify_failure(
+                    "render", str(out.get("last_error", "")), timed_out=bool(last.get("timed_out"))
+                )
+            elif stage == "vlm_review":
+                if out.get("visual_status") == "ungraded":
+                    outcome = "skip" if status == "succeeded" else "fail"
+                    category = None if outcome == "skip" else "infra_or_llm"
+                elif status != "succeeded":
+                    outcome, category = "fail", "vlm_reject"
+            elif (
+                (stage == "memory_retrieve" and not state.get("enable_memory"))
+                or (
+                    stage == "distill_memory"
+                    and (config.freeze_memory or not state.get("enable_memory"))
+                )
+                or (stage == "precheck" and not state.get("enable_precheck"))
+            ):
+                outcome = "skip"
+            tokens_p = int(
+                out.get("total_prompt_tokens", state.get("total_prompt_tokens", 0)) or 0
+            ) - int(state.get("total_prompt_tokens", 0) or 0)
+            tokens_c = int(
+                out.get("total_completion_tokens", state.get("total_completion_tokens", 0)) or 0
+            ) - int(state.get("total_completion_tokens", 0) or 0)
+            layout_ms = nodes.last_layout_analyze_ms if stage == "render" else 0.0
+            duration_ms = nodes.last_duration_check_ms if stage == "render" else 0.0
+            step = TraceStep(
+                step_index=len(state.get("trace_steps", [])) + 1,
+                attempt=attempt,
+                stage=stage,
+                outcome=outcome,
+                error_category=category,
+                duration_ms=max(0.0, elapsed - layout_ms - duration_ms),
+                prompt_tokens=max(0, tokens_p),
+                completion_tokens=max(0, tokens_c),
+                transport_retries=sum(max(0, c.attempts - 1) for c in calls),
+                gateway_elapsed_ms=round(sum(c.elapsed_ms for c in calls), 3),
+                detail={
+                    "status": status,
+                    "memory_ids": out.get("retrieved_memory_ids", []),
+                    "memory_pos_hits": out.get("memory_pos_hits"),
+                    "memory_neg_hits": out.get("memory_neg_hits"),
+                    "memory_saved_pos": out.get("memory_saved_pos"),
+                    "memory_saved_neg": out.get("memory_saved_neg"),
+                    "warnings": out.get("precheck_warnings", []),
+                    "vlm_score": out.get("last_vlm_score"),
+                    "vlm_skipped": out.get("vlm_skipped"),
+                    "vlm_passed": out.get("vlm_passed"),
+                    "best_video_updated": bool(out.get("best_video_path")),
+                    "error": out.get("last_error", ""),
+                },
+            )
+            if stage in {"generate", "fix"}:
+                step.code_snapshot_path = save_attempt_code(
+                    Path(state["output_dir"]), attempt, out.get("current_code", "")
+                )
+            if config.save_io and io_payload:
+                step.io_path = save_step_io(
+                    Path(state["output_dir"]), step.step_index, stage, io_payload
+                )
+            steps = [*state.get("trace_steps", []), step.model_dump()]
+            if stage == "render" and state.get("enable_layout_probe") and out.get("video_path"):
+                layout_fail = out.get("layout_passed") is False
+                layout_error = str(out.get("last_error", "")) if layout_fail else ""
+                steps.append(
+                    TraceStep(
+                        step_index=len(steps) + 1,
+                        attempt=attempt,
+                        stage="layout_probe",
+                        outcome="fail" if layout_fail else "pass",
+                        error_category=classify_failure("layout_probe", layout_error)
+                        if layout_fail
+                        else None,
+                        duration_ms=layout_ms,
+                        detail={"error": layout_error},
+                    ).model_dump()
+                )
+            elif stage == "render" and not state.get("enable_layout_probe"):
+                steps.append(
+                    TraceStep(
+                        step_index=len(steps) + 1,
+                        attempt=attempt,
+                        stage="layout_probe",
+                        outcome="skip",
+                    ).model_dump()
+                )
+            if stage == "render" and out.get("duration_failed"):
+                steps.append(
+                    TraceStep(
+                        step_index=len(steps) + 1,
+                        attempt=attempt,
+                        stage="duration_check",
+                        outcome="fail",
+                        error_category="duration_overflow",
+                        duration_ms=duration_ms,
+                    ).model_dump()
+                )
+            elif stage == "render":
+                steps.append(
+                    TraceStep(
+                        step_index=len(steps) + 1,
+                        attempt=attempt,
+                        stage="duration_check",
+                        outcome="pass" if nodes.last_duration_checked else "skip",
+                        duration_ms=duration_ms,
+                    ).model_dump()
+                )
+            out["trace_steps"] = steps
+            tracker.clear()
+            return out
+
+        return wrapped
+
     builder = StateGraph(HarnessState)
-    builder.add_node("retrieve_memory", nodes.retrieve_memory)
-    builder.add_node("generate", nodes.generate)
-    builder.add_node("precheck", nodes.precheck)
-    builder.add_node("render", nodes.render)
-    builder.add_node("vlm_review", nodes.vlm_review)
-    builder.add_node("fix", nodes.fix)
-    builder.add_node("distill_memory", nodes.distill_memory)
+    for name, stage, fn in (
+        ("retrieve_memory", "memory_retrieve", nodes.retrieve_memory),
+        ("generate", "generate", nodes.generate),
+        ("precheck", "precheck", nodes.precheck),
+        ("render", "render", nodes.render),
+        ("vlm_review", "vlm_review", nodes.vlm_review),
+        ("fix", "fix", nodes.fix),
+        ("distill_memory", "distill_memory", nodes.distill_memory),
+    ):
+        builder.add_node(name, instrument(stage, fn))
 
     builder.add_edge(START, "retrieve_memory")
     builder.add_edge("retrieve_memory", "generate")
@@ -121,47 +306,6 @@ def build_graph(
     return builder.compile(checkpointer=saver)
 
 
-def build_v0_graph(
-    runner: DockerSandboxRunner,
-    llm_client: LLMClient,
-    checkpointer: BaseCheckpointSaver | None = None,
-    cancel_event: threading.Event | None = None,
-    freeze_memory: bool = False,
-    retry_policy: StageRetryPolicy | None = None,
-    narration_sync_config: NarrationSyncConfig | None = None,
-):
-    """Backward-compatible V0 graph (precheck, layout probe, VLM, and memory disabled)."""
-    return build_graph(
-        runner=runner,
-        llm_client=llm_client,
-        enable_precheck=False,
-        enable_layout_probe=False,
-        enable_vlm_review=False,
-        enable_memory=False,
-        checkpointer=checkpointer,
-        cancel_event=cancel_event,
-        freeze_memory=freeze_memory,
-        retry_policy=retry_policy,
-        narration_sync_config=narration_sync_config,
-    )
-
-
-def _resolve_variant(
-    *,
-    enable_precheck: bool,
-    enable_layout_probe: bool,
-    enable_vlm_review: bool,
-    enable_memory: bool,
-) -> str:
-    if enable_memory:
-        return "v3"
-    if enable_layout_probe or enable_vlm_review:
-        return "v2"
-    if enable_precheck:
-        return "v1"
-    return "v0"
-
-
 def _restore_best_artifact(final_state: dict[str, Any], output_dir: Path) -> None:
     """Restore highest-scoring video/code if final retry regressed, then clean backup."""
     best_vp_str = final_state.get("best_video_path")
@@ -182,6 +326,18 @@ def _restore_best_artifact(final_state: dict[str, Any], output_dir: Path) -> Non
             if best_score is not None:
                 final_state["last_vlm_score"] = best_score
             final_state["timeline_manifest"] = final_state.get("best_timeline_manifest")
+            final_state["used_best_rollback"] = True
+            steps = list(final_state.get("trace_steps", []))
+            steps.append(
+                TraceStep(
+                    step_index=len(steps) + 1,
+                    attempt=int(final_state.get("attempt", 0)),
+                    stage="rollback_best",
+                    outcome="fallback",
+                    detail={"best_vlm_score": best_score},
+                ).model_dump()
+            )
+            final_state["trace_steps"] = steps
     (output_dir / ".best_scene.mp4").unlink(missing_ok=True)
 
 
@@ -189,7 +345,6 @@ def _write_trace(
     *,
     output_dir: Path,
     final_state: dict[str, Any],
-    variant: str,
     enable_precheck: bool,
     enable_layout_probe: bool,
     enable_vlm_review: bool,
@@ -200,7 +355,6 @@ def _write_trace(
     narration_sync_mode: str | None = None,
 ) -> None:
     trace_payload = {
-        "variant": variant,
         "prompt": final_state.get("prompt"),
         "model": final_state.get("model"),
         "status": final_state.get("status"),
@@ -248,9 +402,9 @@ def run_pipeline(
     model: str = "deepseek/deepseek-chat",
     max_retries: int = 3,
     enable_precheck: bool = True,
-    enable_layout_probe: bool = False,
-    enable_vlm_review: bool = False,
-    enable_memory: bool = False,
+    enable_layout_probe: bool = True,
+    enable_vlm_review: bool = True,
+    enable_memory: bool = True,
     memory_top_k_pos: int = 2,
     memory_top_k_neg: int = 3,
     memory_min_relevance: float = 0.25,
@@ -266,6 +420,11 @@ def run_pipeline(
     freeze_memory: bool = False,
     retry_policy: StageRetryPolicy | None = None,
     narration_sync_config: NarrationSyncConfig | None = None,
+    task_id: str | None = None,
+    scene_id: str | None = None,
+    save_io: bool = False,
+    code_identity: str | None = None,
+    eval_rubric: str = "",
 ) -> dict[str, Any]:
     """Run the LangGraph self-healing loop and persist scene.py and trace.json."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -315,6 +474,7 @@ def run_pipeline(
                 }
             )
 
+    active_tracker = ActiveStepTracker()
     graph = build_graph(
         runner=runner,
         llm_client=client,
@@ -332,6 +492,10 @@ def run_pipeline(
         freeze_memory=freeze_memory,
         retry_policy=retry_policy,
         narration_sync_config=narration_sync_config,
+        task_id=task_id,
+        scene_id=scene_id,
+        save_io=save_io,
+        active_tracker=active_tracker,
     )
 
     initial_state: HarnessState = {
@@ -381,35 +545,89 @@ def run_pipeline(
         "best_timeline_manifest": None,
         "stage_failures": {},
         "budget_exhausted_reason": "",
+        "task_id": task_id,
+        "scene_id": scene_id,
+        "trace_steps": [],
+        "used_best_rollback": False,
+        "visual_status": "ungraded",
+        "code_identity": code_identity,
     }
 
+    def persist_trajectory(values: dict[str, Any]) -> None:
+        trajectory = TaskTrajectory(
+            task_id=task_id,
+            scene_id=scene_id,
+            prompt=prompt,
+            eval_rubric=eval_rubric,
+            model=model,
+            status=str(values.get("status", "error")),
+            video_path=values.get("video_path"),
+            visual_status=values.get("visual_status", "ungraded"),
+            code_identity=code_identity,
+            attempts=int(values.get("attempt", 0) or 0),
+            max_retries=max_retries,
+            config_snapshot={
+                "enable_precheck": enable_precheck,
+                "enable_layout_probe": enable_layout_probe,
+                "enable_vlm_review": enable_vlm_review,
+                "enable_memory": enable_memory,
+                "freeze_memory": freeze_memory,
+                "budget_exhausted_reason": values.get("budget_exhausted_reason", ""),
+            },
+            steps=[TraceStep.model_validate(s) for s in values.get("trace_steps", [])],
+        )
+        write_task_trajectory(output_dir, trajectory)
+
     config = {"configurable": {"thread_id": thread_id or uuid.uuid4().hex}}
-    if on_event is None:
-        final_state: dict[str, Any] = graph.invoke(initial_state, config=config)
-    else:
-        for update in graph.stream(initial_state, config=config, stream_mode="updates"):
-            if not isinstance(update, dict):
-                continue
-            for node_name, node_out in update.items():
-                if isinstance(node_out, dict):
-                    on_event(
-                        {
-                            "type": "node_update",
-                            "node": node_name,
-                            "attempt": node_out.get("attempt"),
-                            "status": node_out.get("status"),
-                            "precheck_passed": node_out.get("precheck_passed"),
-                            "layout_passed": node_out.get("layout_passed"),
-                            "vlm_passed": node_out.get("vlm_passed"),
-                            "last_vlm_score": node_out.get("last_vlm_score"),
-                            "memory_pos_hits": node_out.get("memory_pos_hits"),
-                            "memory_neg_hits": node_out.get("memory_neg_hits"),
-                            "last_error": str(node_out.get("last_error", "") or "")[:300],
-                        }
-                    )
-        final_state = dict(graph.get_state(config).values)
+    try:
+        if on_event is None:
+            final_state: dict[str, Any] = graph.invoke(initial_state, config=config)
+        else:
+            for update in graph.stream(initial_state, config=config, stream_mode="updates"):
+                if not isinstance(update, dict):
+                    continue
+                for node_name, node_out in update.items():
+                    if isinstance(node_out, dict):
+                        on_event(
+                            {
+                                "type": "node_update",
+                                "node": node_name,
+                                "attempt": node_out.get("attempt"),
+                                "status": node_out.get("status"),
+                                "precheck_passed": node_out.get("precheck_passed"),
+                                "layout_passed": node_out.get("layout_passed"),
+                                "vlm_passed": node_out.get("vlm_passed"),
+                                "last_vlm_score": node_out.get("last_vlm_score"),
+                                "memory_pos_hits": node_out.get("memory_pos_hits"),
+                                "memory_neg_hits": node_out.get("memory_neg_hits"),
+                                "last_error": str(node_out.get("last_error", "") or "")[:300],
+                            }
+                        )
+            final_state = dict(graph.get_state(config).values)
+    except Exception:
+        try:
+            failed_state = dict(graph.get_state(config).values or initial_state)
+        except Exception:  # noqa: BLE001 - checkpoint access can fail after node failure
+            failed_state = dict(initial_state)
+        failed_state["status"] = "error"
+        if active_tracker.failed_step:
+            failed_state["trace_steps"] = [
+                *failed_state.get("trace_steps", []),
+                active_tracker.failed_step,
+            ]
+        try:
+            persist_trajectory(failed_state)
+        except Exception as persist_exc:  # noqa: BLE001 - preserve the original node failure
+            logger.warning("Could not write failed task trajectory: %s", persist_exc)
+        finally:
+            try:
+                (output_dir / ".best_scene.mp4").unlink(missing_ok=True)
+            except OSError as cleanup_exc:
+                logger.warning("Could not clean failed task backup: %s", cleanup_exc)
+        raise
 
     _restore_best_artifact(final_state, output_dir)
+    persist_trajectory(final_state)
 
     scene_path = output_dir / "scene.py"
     scene_path.write_text(final_state.get("current_code", ""), encoding="utf-8")
@@ -452,9 +670,7 @@ def run_pipeline(
 
         if chosen_audio_path:
             muxer = mux_fn or (
-                lambda vp, ap, out: mux_audio_video(
-                    vp, ap, out, sandbox_image=runner.config.image
-                )
+                lambda vp, ap, out: mux_audio_video(vp, ap, out, sandbox_image=runner.config.image)
             )
             muxed = muxer(
                 Path(str(final_state["video_path"])),
@@ -464,16 +680,9 @@ def run_pipeline(
             if muxed is not None and muxed.exists():
                 final_state["video_path"] = str(muxed)
 
-    variant = _resolve_variant(
-        enable_precheck=enable_precheck,
-        enable_layout_probe=enable_layout_probe,
-        enable_vlm_review=enable_vlm_review,
-        enable_memory=enable_memory,
-    )
     _write_trace(
         output_dir=output_dir,
         final_state=final_state,
-        variant=variant,
         enable_precheck=enable_precheck,
         enable_layout_probe=enable_layout_probe,
         enable_vlm_review=enable_vlm_review,
@@ -486,31 +695,6 @@ def run_pipeline(
     return final_state
 
 
-def run_v0_pipeline(
-    prompt: str,
-    output_dir: Path,
-    runner: DockerSandboxRunner,
-    llm_client: LLMClient | None = None,
-    model: str = "deepseek/deepseek-chat",
-    max_retries: int = 3,
-    thread_id: str | None = None,
-) -> dict[str, Any]:
-    """Backward-compatible V0 pipeline wrapper (all enhancements disabled)."""
-    return run_pipeline(
-        prompt=prompt,
-        output_dir=output_dir,
-        runner=runner,
-        llm_client=llm_client,
-        model=model,
-        max_retries=max_retries,
-        enable_precheck=False,
-        enable_layout_probe=False,
-        enable_vlm_review=False,
-        enable_memory=False,
-        thread_id=thread_id,
-    )
-
-
 __all__ = [
     "GraphRuntimeConfig",
     "HarnessNodeSet",
@@ -518,7 +702,5 @@ __all__ = [
     "LiteLLMClient",
     "StageRetryPolicy",
     "build_graph",
-    "build_v0_graph",
     "run_pipeline",
-    "run_v0_pipeline",
 ]

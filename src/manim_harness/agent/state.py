@@ -50,3 +50,9 @@ class HarnessState(TypedDict):
     best_timeline_manifest: dict[str, Any] | None
     stage_failures: dict[str, int]
     budget_exhausted_reason: str
+    task_id: str | None
+    scene_id: str | None
+    trace_steps: list[dict[str, Any]]
+    used_best_rollback: bool
+    visual_status: str
+    code_identity: str | None

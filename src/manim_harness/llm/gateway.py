@@ -5,15 +5,40 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import replace
 from typing import Any
 
 import litellm
 
 from manim_harness.llm.policy import (
     CallTelemetry,
+    GatewayCallContext,
     TransportRetryPolicy,
     execute_with_retry,
 )
+
+_CALL_CONTEXT: ContextVar[GatewayCallContext | None] = ContextVar(
+    "gateway_call_context", default=None
+)
+
+
+@contextmanager
+def gateway_call_context(
+    *,
+    task_id: str | None = None,
+    scene_id: str | None = None,
+    attempt: int | None = None,
+    stage: str | None = None,
+):
+    """Collect calls made in one node, isolated across concurrent tasks."""
+    context = GatewayCallContext(task_id=task_id, scene_id=scene_id, attempt=attempt, stage=stage)
+    token = _CALL_CONTEXT.set(context)
+    try:
+        yield context.calls
+    finally:
+        _CALL_CONTEXT.reset(token)
 
 
 class ModelGateway:
@@ -53,6 +78,16 @@ class ModelGateway:
 
     def record(self, item: CallTelemetry) -> None:
         """Append a telemetry record and update O(1) running totals thread-safely."""
+        context = _CALL_CONTEXT.get()
+        if context is not None:
+            item = replace(
+                item,
+                task_id=context.task_id,
+                scene_id=context.scene_id,
+                attempt=context.attempt,
+                stage=context.stage,
+            )
+            context.calls.append(item)
         retries = max(0, item.attempts - 1)
         with self._lock:
             self._telemetry.append(item)

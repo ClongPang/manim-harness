@@ -188,7 +188,6 @@ def create_app(
             raise HTTPException(status_code=409, detail="Job is still active")
         retry_req = CreateJobRequest(
             prompt=orig.prompt,
-            variant=orig.variant if orig.variant in {"v0", "v1", "v2", "v3"} else "v3",
             num_scenes=orig.num_scenes,
             max_concurrency=orig.max_concurrency,
             max_retries=orig.max_retries,

@@ -241,7 +241,7 @@ class JobManager:
         rec = JobRecord(
             job_id=job_id,
             prompt=req.prompt,
-            variant=req.variant,
+            variant="full",
             num_scenes=req.num_scenes,
             max_concurrency=req.max_concurrency,
             max_retries=req.max_retries,
@@ -289,7 +289,6 @@ class JobManager:
                     num_scenes=req.num_scenes,
                     max_concurrency=req.max_concurrency,
                     max_retries=req.max_retries,
-                    variant=req.variant,
                     memory_top_k_pos=memory_top_k_pos,
                     memory_top_k_neg=memory_top_k_neg,
                     memory_min_relevance=memory_min_relevance,

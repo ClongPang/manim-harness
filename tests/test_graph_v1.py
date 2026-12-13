@@ -64,6 +64,7 @@ def test_v1_precheck_intercepts_before_docker_and_recovers(tmp_path: Path) -> No
         llm_client=llm,
         max_retries=3,
         enable_precheck=True,
+        enable_layout_probe=False,
     )
 
     assert state["status"] == "succeeded"
@@ -77,7 +78,7 @@ def test_v1_precheck_intercepts_before_docker_and_recovers(tmp_path: Path) -> No
     assert "ShowCreation" in llm.calls[1][1]["content"]
 
     trace = json.loads((tmp_path / "trace.json").read_text(encoding="utf-8"))
-    assert trace["variant"] == "v1"
+    assert (tmp_path / "trajectory.json").is_file()
     assert trace["precheck_catches"] == 1
 
 
@@ -112,6 +113,7 @@ def test_v0_mode_bypasses_precheck_and_hits_sandbox_directly(tmp_path: Path) -> 
         llm_client=llm,
         max_retries=3,
         enable_precheck=False,
+        enable_layout_probe=False,
     )
 
     assert state["status"] == "succeeded"

@@ -1,11 +1,14 @@
 """CLI entrypoint for manim-harness."""
 
+# Typer declares command parameters through Option/Argument default values.
+# ruff: noqa: B008
+
 from __future__ import annotations
 
 import subprocess
 import uuid
+from hashlib import sha256
 from pathlib import Path
-from typing import Optional
 
 import typer
 from dotenv import load_dotenv
@@ -14,16 +17,14 @@ from rich.table import Table
 
 from manim_harness.agent.graph import LiteLLMClient, run_pipeline
 from manim_harness.config import load_settings
+from manim_harness.eval.judge import load_run_summary
+from manim_harness.eval.reporting import render_run_comparison_markdown, render_run_markdown
 from manim_harness.eval.runner import (
     EvalSummary,
-    effective_avg_visual_score,
-    effective_render_pass_stats,
-    effective_visual_pass_stats,
     grade_summary_with_vlm,
     load_benchmark,
     load_eval_summaries,
     render_ablation_markdown,
-    render_comparison_markdown,
     run_benchmark,
 )
 from manim_harness.memory.episodic_memory import DualChannelMemoryBank, LiteLLMEmbedder
@@ -45,9 +46,9 @@ console = Console()
 
 
 def _make_runner(
-    image: Optional[str] = None,
-    timeout: Optional[int] = None,
-    quality: Optional[str] = None,
+    image: str | None = None,
+    timeout: int | None = None,
+    quality: str | None = None,
 ) -> tuple[DockerSandboxRunner, str]:
     settings = load_settings()
     config = SandboxConfig(
@@ -73,7 +74,7 @@ def _make_vlm_reviewer(gateway=None) -> VLMVisualReviewer:
     )
 
 
-def _make_memory_bank(db_path: Optional[Path] = None, gateway=None) -> DualChannelMemoryBank:
+def _make_memory_bank(db_path: Path | None = None, gateway=None) -> DualChannelMemoryBank:
     settings = load_settings()
     emb_model, emb_key, emb_base = settings.resolve_embedding_config()
     embedder = (
@@ -105,132 +106,9 @@ def _require_docker_ready(runner: DockerSandboxRunner) -> None:
         raise typer.Exit(code=1)
 
 
-def _print_eval_summary(summary: EvalSummary) -> None:
-    table = Table(title=f"Evaluation Summary ({summary.variant})")
-    table.add_column("Metric", style="bold")
-    table.add_column("Value")
-    table.add_row("Model", summary.model)
-    table.add_row("Tasks", str(summary.total_tasks))
-    table.add_row(
-        "Pass@1",
-        f"{summary.pass_at_1_count}/{summary.total_tasks} ({summary.pass_at_1_rate:.1%})",
-    )
-    table.add_row(
-        "Overall Pass",
-        f"{summary.passed_count}/{summary.total_tasks} ({summary.pass_overall_rate:.1%})",
-    )
-    table.add_row(
-        "Zero-Overlap Rate",
-        f"{summary.zero_overlap_rate:.1%}" if summary.zero_overlap_rate is not None else "N/A",
-    )
-    table.add_row("Avg Attempts", f"{summary.avg_attempts:.2f}")
-    table.add_row("Precheck Catches", str(summary.total_precheck_catches))
-    table.add_row("Layout Probe Catches", str(summary.total_layout_probe_catches))
-    table.add_row(
-        "VLM Rejections / Avg Score",
-        f"{summary.total_vlm_rejections} / "
-        f"{f'{summary.avg_vlm_score:.2f}' if summary.avg_vlm_score is not None else 'N/A'}",
-    )
-    table.add_row(
-        "Memory Hits / Saved",
-        f"{summary.total_memory_hits} / {summary.total_memory_saved}",
-    )
-    table.add_row("Avg Render Seconds / Task", f"{summary.avg_render_seconds:.2f}s")
-    table.add_row(
-        "Total Tokens (P / C)",
-        f"{summary.total_prompt_tokens} / {summary.total_completion_tokens}",
-    )
-    console.print(table)
-
-
-def _print_ablation_table(summaries: list[EvalSummary]) -> None:
-    if not summaries:
-        return
-
-    err_counts = [sum(1 for r in s.results if r.status == "error") for s in summaries]
-    if any(c > 0 for c in err_counts):
-        err_desc = ", ".join(
-            f"{s.variant.upper()}={c}" for s, c in zip(summaries, err_counts) if c > 0
-        )
-        console.print(
-            f"[yellow]Warning: Infra errors detected ({err_desc}); failed tasks count as 0 in locked N.[/yellow]"
-        )
-    judge_labels = [s.judge_model or "ungraded/in-loop" for s in summaries]
-    if len(set(judge_labels)) > 1:
-        judge_desc = ", ".join(
-            f"{s.variant.upper()}={lbl}" for s, lbl in zip(summaries, judge_labels)
-        )
-        console.print(
-            f"[yellow]Warning: Mixed visual judges ({judge_desc}); run with --grade-all --judge-model <model> to align.[/yellow]"
-        )
-
-    table = Table(title="Unified Ablation Summary (Denominator = N)")
-    table.add_column("Metric", style="bold")
-    for s in summaries:
-        table.add_column(s.variant.upper(), justify="right")
-
-    table.add_row(
-        "Render Pass",
-        *[
-            f"{c}/{t} ({r:.1%})"
-            for c, t, r in (effective_render_pass_stats(s) for s in summaries)
-        ],
-    )
-    table.add_row(
-        "Visual Pass",
-        *[
-            f"{v[0]}/{v[1]} ({v[2]:.1%})" if v is not None else "N/A"
-            for v in (effective_visual_pass_stats(s) for s in summaries)
-        ],
-    )
-    table.add_row(
-        "Avg Visual Score",
-        *[
-            f"{score:.2f}" if score is not None else "N/A"
-            for score in (effective_avg_visual_score(s) for s in summaries)
-        ],
-    )
-    table.add_row("Infra Errors", *[str(c) for c in err_counts])
-    table.add_row("Avg Render (s)", *[f"{s.avg_render_seconds:.2f}s" for s in summaries])
-    table.add_row(
-        "Total Tokens",
-        *[str(s.total_prompt_tokens + s.total_completion_tokens) for s in summaries],
-    )
-    console.print(table)
-
-    diag = Table(title="Internal Harness Diagnostics")
-    diag.add_column("Metric", style="bold")
-    for s in summaries:
-        diag.add_column(s.variant.upper(), justify="right")
-    diag.add_row(
-        "Pipeline Pass@1",
-        *[f"{s.pass_at_1_count}/{s.total_tasks} ({s.pass_at_1_rate:.1%})" for s in summaries],
-    )
-    diag.add_row(
-        "Pipeline Overall Pass",
-        *[f"{s.passed_count}/{s.total_tasks} ({s.pass_overall_rate:.1%})" for s in summaries],
-    )
-    diag.add_row(
-        "Zero-Overlap",
-        *[
-            f"{s.zero_overlap_rate:.1%}" if s.zero_overlap_rate is not None else "N/A"
-            for s in summaries
-        ],
-    )
-    diag.add_row("Avg Attempts", *[f"{s.avg_attempts:.2f}" for s in summaries])
-    diag.add_row("Precheck Catches", *[str(s.total_precheck_catches) for s in summaries])
-    diag.add_row("Layout Catches", *[str(s.total_layout_probe_catches) for s in summaries])
-    diag.add_row("VLM Rejections", *[str(s.total_vlm_rejections) for s in summaries])
-    diag.add_row(
-        "Memory Hits/Saved",
-        *[f"{s.total_memory_hits}/{s.total_memory_saved}" for s in summaries],
-    )
-    console.print(diag)
-
-
 @memory_app.command("stats")
 def memory_stats(
-    db: Optional[Path] = typer.Option(None, help="Path to episodic memory SQLite DB."),
+    db: Path | None = typer.Option(None, help="Path to episodic memory SQLite DB."),
 ) -> None:
     """Show M+ / M- counts and hit statistics."""
     load_dotenv()
@@ -250,9 +128,9 @@ def memory_stats(
 
 @memory_app.command("list")
 def memory_list(
-    channel: Optional[str] = typer.Option(None, help="Filter by channel: positive or negative."),
+    channel: str | None = typer.Option(None, help="Filter by channel: positive or negative."),
     limit: int = typer.Option(10, help="Maximum entries to show."),
-    db: Optional[Path] = typer.Option(None, help="Path to episodic memory SQLite DB."),
+    db: Path | None = typer.Option(None, help="Path to episodic memory SQLite DB."),
 ) -> None:
     """List stored M+ / M- entries ordered by hits and recency."""
     load_dotenv()
@@ -285,7 +163,7 @@ def memory_list(
 
 @memory_app.command("clear")
 def memory_clear(
-    db: Optional[Path] = typer.Option(None, help="Path to episodic memory SQLite DB."),
+    db: Path | None = typer.Option(None, help="Path to episodic memory SQLite DB."),
 ) -> None:
     """Clear all entries from the episodic memory bank."""
     load_dotenv()
@@ -350,7 +228,7 @@ def check() -> None:
 @app.command("build-sandbox")
 def build_sandbox(
     dockerfile: Path = typer.Option(Path("docker/Dockerfile"), help="Path to sandbox Dockerfile."),
-    tag: Optional[str] = typer.Option(None, help="Docker image tag (defaults to SANDBOX_IMAGE)."),
+    tag: str | None = typer.Option(None, help="Docker image tag (defaults to SANDBOX_IMAGE)."),
 ) -> None:
     """Build the isolated Manim Docker sandbox image."""
     load_dotenv()
@@ -379,11 +257,11 @@ def build_sandbox(
 @app.command()
 def run(
     prompt: str = typer.Argument(..., help="Natural language description of the animation."),
-    model: Optional[str] = typer.Option(None, help="LiteLLM model identifier."),
-    max_retries: Optional[int] = typer.Option(None, help="Maximum render/fix attempts."),
+    model: str | None = typer.Option(None, help="LiteLLM model identifier."),
+    max_retries: int | None = typer.Option(None, help="Maximum render/fix attempts."),
     out: Path = typer.Option(Path("outputs"), help="Base directory for generated artifacts."),
-    timeout: Optional[int] = typer.Option(None, help="Sandbox render timeout in seconds."),
-    quality: Optional[str] = typer.Option(None, help="Manim quality flag (ql/qm/qh)."),
+    timeout: int | None = typer.Option(None, help="Sandbox render timeout in seconds."),
+    quality: str | None = typer.Option(None, help="Manim quality flag (ql/qm/qh)."),
     precheck: bool = typer.Option(
         True,
         "--precheck/--no-precheck",
@@ -409,7 +287,7 @@ def run(
         "--narration/--no-narration",
         help="Generate free Edge TTS voiceover, constrain Manim timing to speech durations, and mux audio.",
     ),
-    voice: Optional[str] = typer.Option(
+    voice: str | None = typer.Option(
         None,
         help="Edge TTS voice name (defaults to auto-detect ZH/EN, e.g. zh-CN-XiaoxiaoNeural).",
     ),
@@ -427,16 +305,7 @@ def run(
     retries = max_retries or settings.max_retries
     run_dir = out / f"run_{uuid.uuid4().hex[:8]}"
 
-    if memory:
-        variant = "V3 (+Episodic Memory M+/M-)"
-    elif layout_probe or vlm:
-        variant = "V2 (+Geometry Probe + VLM)"
-    elif precheck:
-        variant = "V1 (+AST Precheck)"
-    else:
-        variant = "V0 (Baseline)"
-
-    console.print(f"[bold]Running {variant}[/bold] model={chosen_model} max_retries={retries}")
+    console.print(f"[bold]Running full pipeline[/bold] model={chosen_model} max_retries={retries}")
     console.print(f"[dim]Output directory:[/dim] {run_dir}")
 
     final_state = run_pipeline(
@@ -461,10 +330,9 @@ def run(
         narration_sync_config=settings.build_narration_sync_config(),
     )
 
-    summary = Table(title=f"Pipeline Summary ({variant})")
+    summary = Table(title="Pipeline Summary")
     summary.add_column("Field", style="bold")
     summary.add_column("Value")
-    summary.add_row("Variant", variant)
     summary.add_row("Status", str(final_state.get("status")))
     summary.add_row("Attempts", f"{final_state.get('attempt')} / {retries}")
     summary.add_row(
@@ -506,70 +374,44 @@ def run(
 
 @app.command("eval")
 def eval_cmd(
-    benchmark: Path = typer.Option(
-        Path("benchmarks/manim_bench_mini.json"),
-        help="Path to benchmark JSON (benchmarks/manim_bench_mini.json, manim_bench_v1.json, or manibench_pilot.json).",
-    ),
-    variant: str = typer.Option(
-        "v3",
-        help="Evaluation variant: v0, v1, v2, v3, compare (v0 vs v3), or all (v0..v3).",
-    ),
-    limit: Optional[int] = typer.Option(None, help="Limit number of tasks to run."),
-    difficulty: Optional[list[str]] = typer.Option(
-        None,
-        help="Filter tasks by difficulty (easy, medium, hard).",
-    ),
-    category: Optional[list[str]] = typer.Option(None, help="Filter tasks by category."),
-    offset: int = typer.Option(0, min=0, help="Skip the first N matched tasks."),
-    task_id: Optional[list[str]] = typer.Option(
-        None, "--task-id", help="Run only specific task ID(s)."
-    ),
-    resume: bool = typer.Option(
-        False,
-        "--resume/--no-resume",
-        help="Resume from existing summary.json by skipping completed non-error tasks.",
-    ),
-    model: Optional[str] = typer.Option(None, help="LiteLLM model identifier."),
-    max_retries: Optional[int] = typer.Option(None, help="Maximum attempts per task."),
-    out: Path = typer.Option(Path("eval_outputs"), help="Directory for evaluation artifacts."),
-    timeout: Optional[int] = typer.Option(None, help="Sandbox render timeout in seconds."),
-    quality: Optional[str] = typer.Option(None, help="Manim quality flag (ql/qm/qh)."),
-    fresh_memory: bool = typer.Option(
-        False,
-        "--fresh-memory",
-        help="Clear the episodic memory bank before running v3.",
-    ),
-    memory_db: Optional[Path] = typer.Option(
-        None,
-        "--memory-db",
-        help="Custom SQLite path for episodic memory (e.g. data/emb_40.db for train/test splits).",
-    ),
-    freeze_memory: bool = typer.Option(
-        False,
-        "--freeze-memory/--no-freeze-memory",
-        help="Read from episodic memory without writing new entries (for leak-free held-out test splits).",
-    ),
+    benchmark: Path = typer.Option(Path("benchmarks/manim_bench_mini.json")),
+    limit: int | None = typer.Option(None),
+    difficulty: list[str] | None = typer.Option(None),
+    category: list[str] | None = typer.Option(None),
+    offset: int = typer.Option(0, min=0),
+    task_id: list[str] | None = typer.Option(None, "--task-id"),
+    resume: bool = typer.Option(False, "--resume/--no-resume"),
+    run_name: str | None = typer.Option(None, "--run-name"),
+    allow_code_drift: bool = typer.Option(False, "--allow-code-drift"),
+    save_io: bool = typer.Option(False, "--save-io"),
+    model: str | None = typer.Option(None),
+    max_retries: int | None = typer.Option(None),
+    out: Path = typer.Option(Path("eval_outputs")),
+    timeout: int | None = typer.Option(None),
+    quality: str | None = typer.Option(None),
+    precheck: bool = typer.Option(True, "--precheck/--no-precheck"),
+    layout_probe: bool = typer.Option(True, "--layout-probe/--no-layout-probe"),
+    vlm: bool = typer.Option(True, "--vlm/--no-vlm"),
+    memory: bool = typer.Option(True, "--memory/--no-memory"),
+    fresh_memory: bool = typer.Option(False, "--fresh-memory"),
+    memory_db: Path | None = typer.Option(None, "--memory-db"),
+    freeze_memory: bool = typer.Option(False, "--freeze-memory/--no-freeze-memory"),
 ) -> None:
-    """Run batch benchmark evaluation for v0, v1, v2, v3, compare, or all variants."""
+    """Evaluate one complete pipeline run and archive its trajectory."""
     load_dotenv()
     settings = load_settings()
-    if fresh_memory and freeze_memory:
-        console.print("[red]Cannot combine --fresh-memory and --freeze-memory.[/red]")
-        raise typer.Exit(code=1)
-    runner, default_model = _make_runner(timeout=timeout, quality=quality)
-    _require_docker_ready(runner)
-    vlm_reviewer = _make_vlm_reviewer()
-    memory_bank = _make_memory_bank(memory_db)
-
-    if not benchmark.exists():
-        console.print(f"[red]Benchmark file not found:[/red] {benchmark}")
-        raise typer.Exit(code=1)
-
-    normalized = variant.strip().lower()
-    if normalized not in {"v0", "v1", "v2", "v3", "compare", "all"}:
-        console.print("[red]Invalid --variant.[/red] Choose from: v0, v1, v2, v3, compare, all.")
-        raise typer.Exit(code=1)
-
+    if resume and not run_name:
+        raise typer.BadParameter("--resume requires --run-name")
+    if fresh_memory and (freeze_memory or resume):
+        raise typer.BadParameter(
+            "--fresh-memory cannot be combined with --freeze-memory or --resume"
+        )
+    if vlm and not settings.has_vlm_config():
+        raise typer.BadParameter(
+            "VLM_API_KEY and VLM_MODEL are required; use --no-vlm to disable review"
+        )
+    if not benchmark.is_file():
+        raise typer.BadParameter(f"Benchmark file not found: {benchmark}")
     tasks = load_benchmark(
         benchmark,
         limit=limit,
@@ -579,64 +421,84 @@ def eval_cmd(
         task_ids=task_id,
     )
     if not tasks:
-        console.print("[yellow]No tasks matched the filter criteria.[/yellow]")
-        raise typer.Exit(code=1)
-
+        raise typer.BadParameter("No tasks match the filters")
+    runner, default_model = _make_runner(timeout=timeout, quality=quality)
+    _require_docker_ready(runner)
+    gateway = settings.build_model_gateway()
+    client = LiteLLMClient(gateway=gateway)
+    reviewer = _make_vlm_reviewer(gateway=gateway) if vlm else None
+    bank = _make_memory_bank(memory_db, gateway=gateway) if memory else None
+    if fresh_memory and bank is not None:
+        bank.clear()
     chosen_model = model or default_model
     retries = max_retries or settings.max_retries
-    console.print(
-        f"[bold]Running benchmark[/bold] tasks={len(tasks)} variant={normalized} "
-        f"model={chosen_model} max_retries={retries}"
-    )
-
-    if fresh_memory and normalized in {"v3", "compare", "all"}:
-        memory_bank.clear()
-        console.print(f"[dim]Cleared episodic memory bank for fresh V3 run:[/dim] {memory_bank.db_path}")
-
-    def _run_variant(v_name: str) -> EvalSummary:
+    policy = settings.build_stage_retry_policy(max_retries_override=retries)
+    config = {
+        "enable_precheck": precheck,
+        "enable_layout_probe": layout_probe,
+        "enable_vlm_review": vlm,
+        "enable_memory": memory,
+        "model": chosen_model,
+        "vlm_model": reviewer.model if reviewer else None,
+        "vlm_min_score": reviewer.min_score if reviewer else None,
+        "vlm_num_frames": reviewer.num_frames if reviewer else None,
+        "vlm_endpoint_hash": sha256((reviewer.api_base or "").encode()).hexdigest()
+        if reviewer
+        else None,
+        "llm_temperature": client.temperature,
+        "sandbox": runner.config.model_dump(),
+        "retry_policy": policy.__dict__,
+        "gateway_chat_policy": gateway.chat_policy.__dict__,
+        "gateway_vision_policy": gateway.vision_policy.__dict__,
+        "gateway_embedding_policy": gateway.embedding_policy.__dict__,
+        "max_retries": retries,
+        "memory_db": str(bank.db_path) if bank else None,
+        "embedding_model": getattr(bank.embedder, "model", None) if bank else None,
+        "embedding_endpoint_hash": (
+            sha256(str(getattr(bank.embedder, "api_base", "") or "").encode()).hexdigest()
+            if bank and bank.embedder
+            else None
+        ),
+        "memory_top_k_pos": settings.memory_top_k_pos,
+        "memory_top_k_neg": settings.memory_top_k_neg,
+        "memory_min_relevance": settings.memory_min_relevance,
+        "freeze_memory": freeze_memory,
+        "fresh_memory": fresh_memory,
+        "save_io": save_io,
+    }
+    try:
         summary = run_benchmark(
             tasks=tasks,
             output_dir=out,
             runner=runner,
-            vlm_reviewer=vlm_reviewer if v_name in {"v2", "v3"} else None,
-            memory_bank=memory_bank if v_name == "v3" else None,
+            llm_client=client,
+            vlm_reviewer=reviewer,
+            memory_bank=bank,
             model=chosen_model,
             max_retries=retries,
-            enable_precheck=v_name in {"v1", "v2", "v3"},
-            enable_layout_probe=v_name in {"v2", "v3"},
-            enable_vlm_review=v_name in {"v2", "v3"},
-            enable_memory=v_name == "v3",
+            enable_precheck=precheck,
+            enable_layout_probe=layout_probe,
+            enable_vlm_review=vlm,
+            enable_memory=memory,
             memory_top_k_pos=settings.memory_top_k_pos,
             memory_top_k_neg=settings.memory_top_k_neg,
             memory_min_relevance=settings.memory_min_relevance,
-            variant=v_name,
+            run_id=run_name,
             resume=resume,
             freeze_memory=freeze_memory,
             benchmark_name=benchmark.name,
-            retry_policy=settings.build_stage_retry_policy(max_retries_override=retries),
+            retry_policy=policy,
+            save_io=save_io,
+            allow_code_drift=allow_code_drift,
+            config_snapshot=config,
+            gateway=gateway,
         )
-        _print_eval_summary(summary)
-        return summary
-
-    if normalized in {"v0", "v1", "v2", "v3"}:
-        _run_variant(normalized)
-        console.print(f"[dim]Saved report:[/dim] {out / normalized / 'report.md'}")
-        return
-
-    if normalized == "compare":
-        v0_summary = _run_variant("v0")
-        v3_summary = _run_variant("v3")
-        comparison_md = render_comparison_markdown(v0_summary, v3_summary)
-        comparison_path = out / "comparison.md"
-        comparison_path.write_text(comparison_md, encoding="utf-8")
-        console.print(f"[green]Comparison saved:[/green] {comparison_path}")
-        return
-
-    summaries = [_run_variant(v_name) for v_name in ("v0", "v1", "v2", "v3")]
-    _print_ablation_table(summaries)
-    ablation_path = out / "ablation_report.md"
-    ablation_path.write_text(render_ablation_markdown(summaries), encoding="utf-8")
-    console.print(f"[green]Ablation report saved:[/green] {ablation_path}")
+    except (ValueError, FileExistsError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    console.print(f"[green]Run saved:[/green] {out / (summary.run_id or '')}")
+    console.print(
+        f"Pipeline {summary.passed_count}/{summary.total_tasks}; visual {summary.visual_pass_rate}"
+    )
 
 
 @app.command("serve")
@@ -661,79 +523,57 @@ def serve_cmd(
         memory_bank=memory_bank,
         default_model=default_model,
     )
-    console.print(
-        f"[bold green]manim-harness Studio running at[/bold green] http://{host}:{port}"
-    )
+    console.print(f"[bold green]manim-harness Studio running at[/bold green] http://{host}:{port}")
     uvicorn.run(fastapi_app, host=host, port=port)
 
 
 @app.command("report")
 def report_cmd(
-    out: Path = typer.Option(
-        Path("eval_outputs"),
-        help="Directory containing per-variant summary.json outputs.",
-    ),
-    variants: Optional[list[str]] = typer.Option(
-        None,
-        "--variants",
-        help="Variants to include (defaults to v0 v1 v2 v3).",
-    ),
-    grade_baseline: bool = typer.Option(
-        False,
-        "--grade-baseline",
-        help="Run offline VLM review on ungraded baseline videos (e.g., v0/v1) for apples-to-apples visual scoring.",
-    ),
-    grade_all: bool = typer.Option(
-        False,
-        "--grade-all",
-        help="Re-grade ALL variants (v0..v3) offline with an external judge (forces re-evaluation of v2/v3).",
-    ),
-    judge_model: Optional[str] = typer.Option(
-        None,
-        "--judge-model",
-        help="Heterogeneous VLM judge model (defaults to JUDGE_MODEL or VLM_MODEL).",
-    ),
-    judge_api_base: Optional[str] = typer.Option(
-        None,
-        "--judge-api-base",
-        help="API base URL for external judge (defaults to JUDGE_API_BASE or VLM_API_BASE).",
-    ),
-    judge_api_key: Optional[str] = typer.Option(
-        None,
-        "--judge-api-key",
-        help="API key for external judge (defaults to JUDGE_API_KEY or VLM_API_KEY).",
-    ),
-    judge_min_score: Optional[int] = typer.Option(
-        None,
-        "--judge-min-score",
-        help="Pass threshold for external judge (defaults to JUDGE_MIN_SCORE or VLM_MIN_SCORE).",
-    ),
-    benchmark: Path = typer.Option(
-        Path("benchmarks/manim_bench_mini.json"),
-        help="Benchmark JSON (manim_bench_mini.json, manim_bench_v1.json, or manibench_pilot.json) used to look up prompts when --grade-baseline is enabled.",
-    ),
+    run_dir: Path | None = typer.Argument(None),
+    compare: tuple[Path, Path] | None = typer.Option(None, "--compare"),
+    grade: bool = typer.Option(False, "--grade"),
+    force: bool = typer.Option(False, "--force"),
+    judge_model: str | None = typer.Option(None, "--judge-model"),
+    judge_api_base: str | None = typer.Option(None, "--judge-api-base"),
+    judge_api_key: str | None = typer.Option(None, "--judge-api-key"),
+    judge_min_score: int | None = typer.Option(None, "--judge-min-score"),
+    benchmark: Path | None = typer.Option(None, "--benchmark"),
 ) -> None:
-    """Aggregate existing evaluation outputs into a multi-variant ablation report."""
-    summaries = load_eval_summaries(out, variants=variants)
-    if not summaries:
-        console.print(f"[yellow]No variant summary.json files found in:[/yellow] {out}")
-        raise typer.Exit(code=1)
-
-    if grade_baseline or grade_all:
+    """Report one run or compare two run directories."""
+    if compare:
+        left, right = compare
+        base = load_run_summary(left)
+        target = load_run_summary(right)
+        text = render_run_comparison_markdown(base, target)
+        path = right / "comparison.md"
+        path.write_text(text, encoding="utf-8")
+        console.print(text)
+        console.print(f"[green]Comparison saved:[/green] {path}")
+        return
+    if run_dir is None:
+        raise typer.BadParameter("Provide a run directory or --compare <run_a> <run_b>")
+    if not (run_dir / "summary.json").is_file() and any(
+        (run_dir / name / "summary.json").is_file() for name in ("v0", "v1", "v2", "v3")
+    ):
+        summaries = load_eval_summaries(run_dir)
+        text = render_ablation_markdown(summaries)
+        (run_dir / "ablation_report.md").write_text(text, encoding="utf-8")
+        console.print(text)
+        return
+    summary = (
+        EvalSummary.model_validate_json((run_dir / "summary.json").read_text(encoding="utf-8"))
+        if grade
+        else load_run_summary(run_dir)
+    )
+    if grade:
         load_dotenv()
         settings = load_settings()
-        resolved_model = (
-            (judge_model or "").strip()
-            or settings.judge_model.strip()
-            or settings.vlm_model
-        )
-        resolved_api_key = (
-            (judge_api_key or "").strip()
-            or settings.judge_api_key.strip()
-            or settings.vlm_api_key
-        )
+        resolved_model = judge_model or settings.judge_model or settings.vlm_model
+        resolved_key = judge_api_key or settings.judge_api_key or settings.vlm_api_key
+        if not resolved_key:
+            raise typer.BadParameter("JUDGE_API_KEY or VLM_API_KEY is required")
         if judge_api_base is not None:
-            resolved_api_base: Optional[str] = judge_api_base.strip() or None
+            resolved_api_base: str | None = judge_api_base.strip() or None
         elif settings.judge_api_base.strip():
             resolved_api_base = settings.judge_api_base.strip()
         elif resolved_model == settings.vlm_model:
@@ -749,40 +589,23 @@ def report_cmd(
                 else settings.vlm_min_score
             )
         )
-        judge_reviewer = VLMVisualReviewer(
+        reviewer = VLMVisualReviewer(
             model=resolved_model,
-            api_key=resolved_api_key,
+            api_key=resolved_key,
             api_base=resolved_api_base,
             min_score=resolved_min_score,
             sandbox_image=settings.sandbox_image,
+            gateway=settings.build_model_gateway(),
         )
-        if not judge_reviewer.api_key.strip():
+        if resolved_model == summary.config_snapshot.get("vlm_model"):
             console.print(
-                "[red]JUDGE_API_KEY or VLM_API_KEY is required for offline grading.[/red] "
-                "Set it in .env or pass --judge-api-key."
+                "[yellow]Judge model matches the in-loop VLM; use a different model for independent review.[/yellow]"
             )
-            raise typer.Exit(code=1)
-        if resolved_model == settings.vlm_model:
-            console.print(
-                f"[yellow]Warning:[/yellow] Visual judge `{resolved_model}` matches in-loop VLM_MODEL; "
-                "pass `--judge-model` (or set `JUDGE_MODEL`) for an independent heterogeneous evaluation."
-            )
-        tasks_by_id = (
-            {t.id: t for t in load_benchmark(benchmark)} if benchmark.exists() else {}
+        source = benchmark or Path("benchmarks") / (summary.benchmark_name or "")
+        tasks = {t.id: t for t in load_benchmark(source)} if source.is_file() else {}
+        summary = grade_summary_with_vlm(
+            summary, tasks, reviewer, run_dir, force=force, judge_model=resolved_model
         )
-        summaries = [
-            grade_summary_with_vlm(
-                s,
-                tasks_by_id,
-                judge_reviewer,
-                out,
-                force=grade_all,
-                judge_model=resolved_model,
-            )
-            for s in summaries
-        ]
-
-    _print_ablation_table(summaries)
-    ablation_path = out / "ablation_report.md"
-    ablation_path.write_text(render_ablation_markdown(summaries), encoding="utf-8")
-    console.print(f"[green]Ablation report saved:[/green] {ablation_path}")
+    text = render_run_markdown(summary)
+    (run_dir / "report.md").write_text(text, encoding="utf-8")
+    console.print(text)

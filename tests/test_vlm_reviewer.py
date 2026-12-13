@@ -89,7 +89,7 @@ def test_vlm_reviewer_skips_when_api_key_missing(tmp_path: Path) -> None:
     res = reviewer.review("Draw circle", tmp_path / "missing.mp4", tmp_path)
     assert res.skipped is True
     assert res.passed is True
-    assert res.score == 10
+    assert res.score is None
 
 
 def test_select_settled_timestamps_avoids_transition_and_blank_frames() -> None:
