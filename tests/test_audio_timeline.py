@@ -8,6 +8,8 @@ import types
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from manim_harness.agent.graph import run_pipeline
 from manim_harness.audio.timeline import (
     BeatTimelineEntry,
@@ -21,6 +23,7 @@ from manim_harness.audio.timeline import (
     render_webvtt_from_timeline,
 )
 from manim_harness.audio.tts import NarrationBeat, NarrationPlan
+from manim_harness.precheck.ast_checker import ManimASTPrechecker
 from manim_harness.sandbox.docker_runner import SandboxResult
 
 
@@ -68,7 +71,10 @@ def test_narration_hook_runtime_padding_and_overflow(tmp_path: Path, monkeypatch
     beats_json = tmp_path / "narration_beats.json"
     manifest_json = tmp_path / "timeline_manifest.json"
     plan = _sample_plan(tmp_path)
-    beats_json.write_text(json.dumps(build_narration_beats_payload(plan)), encoding="utf-8")
+    plan.beats[1].bookmarks = {"curve": 0.8}
+    payload = build_narration_beats_payload(plan)
+    assert payload["beats"]["2"] == {"audio_duration_sec": 1.5, "bookmarks": {"curve": 0.8}}
+    beats_json.write_text(json.dumps(payload), encoding="utf-8")
 
     class FakeRenderer:
         def __init__(self) -> None:
@@ -103,15 +109,29 @@ def test_narration_hook_runtime_padding_and_overflow(tmp_path: Path, monkeypatch
     with scene.narration_beat(1):
         scene.play(1.0)
     # Beat 2: audio=1.5 + 0.45 = 1.95s required; play 3.0s -> no wait, overflow 1.05s
-    with scene.narration_beat(2):
-        scene.play(3.0)
+    with scene.narration_beat(2) as tracker:
+        assert tracker.duration == 1.5
+        assert tracker.elapsed == 0.0
+        assert tracker.get_remaining_duration() == 1.6
+        assert tracker.time_until_bookmark("missing") == 0.5
+        assert tracker.time_until_bookmark("curve") == 0.9
+        scene.play(0.4)
+        assert tracker.time_until_bookmark("curve") == 0.5
+        scene.play(2.6)
+        assert tracker.get_remaining_duration() == 0.1
+        assert tracker.time_until_bookmark("curve") == 0.1
+        assert tracker.time_until_bookmark("missing") == 0.1
+        assert tracker.missing_bookmarks == ["missing"]
     # Beat 3: audio=1.0 + 0.45 = 1.45s required; play 0.5s -> auto wait 0.95s
-    with scene.narration_beat(3):
+    with scene.narration_beat(3) as tracker:
         scene.play(0.5)
+        assert tracker.elapsed == 0.5
+        assert tracker.get_remaining_duration() == 0.6
     # Beat 4 (missing in beats JSON -> audio=0, no wait; also test sub-0.05 epsilon guard)
     with scene.narration_beat(1):
         # Play 2.42s when required is 2.45s -> diff 0.03 < 0.05 -> must NOT call wait(0.03)
         scene.play(2.42)
+    scene.play(0.8)  # Legacy outro outside the last narration block.
     scene.tear_down()
 
     assert scene.waits == [1.45, 0.95]
@@ -119,8 +139,10 @@ def test_narration_hook_runtime_padding_and_overflow(tmp_path: Path, monkeypatch
     assert raw["sync_mode"] == "beat_timeline"
     entries = raw["entries"]
     assert len(entries) == 4
+    assert raw["total_video_sec"] == round(entries[-1]["video_end_sec"] + 0.8, 3)
     # analyze_timeline_manifest deduplicates duplicate beat_id entries
     assert len(analyze_timeline_manifest(raw, plan).entries) == 3
+    assert analyze_timeline_manifest(raw, plan).entries[1].missing_bookmarks == ["missing"]
 
     # Beat 1: 0.0 -> 2.45, audio at [0.10, 2.10]
     assert entries[0]["video_start_sec"] == 0.0
@@ -195,7 +217,21 @@ def test_manifest_analysis_webvtt_and_ffmpeg_filter(tmp_path: Path) -> None:
     assert "amix=inputs=2:duration=longest:normalize=0[outa]" in flt
 
 
-def test_run_pipeline_beat_timeline_and_fallback(tmp_path: Path) -> None:
+def test_tracker_precheck() -> None:
+    result = ManimASTPrechecker().check("""
+from manim import *
+class Example(Scene):
+    def construct(self):
+        with self.narration_beat(1) as tracker:
+            dot = Dot()
+            self.play(FadeIn(dot), run_time=tracker.duration * 0.2)
+            self.play(dot.animate.shift(RIGHT), run_time=tracker.time_until_bookmark("stop"))
+            self.play(FadeOut(dot), run_time=tracker.get_remaining_duration())
+""")
+    assert result.passed and not result.warnings
+
+
+def test_run_pipeline_beat_timeline_and_fallback(tmp_path: Path, monkeypatch) -> None:
     clean_code = """```python
 from manim import *
 class DemoScene(Scene):
@@ -255,11 +291,16 @@ class DemoScene(Scene):
                     audio_end_sec=2.10,
                     audio_duration_sec=2.0,
                     wait_padded_sec=1.45,
+                    missing_bookmarks=["typo"],
                 )
             ],
         ).model_dump(),
     )
 
+    mixed = dir_tl / "narration_timeline.mp3"
+    mixed.write_bytes(b"beat-aligned audio")
+    stitch = MagicMock(return_value=mixed)
+    monkeypatch.setattr("manim_harness.agent.graph.stitch_audio_from_timeline", stitch)
     state_tl = run_pipeline(
         prompt="Draw a circle",
         output_dir=dir_tl,
@@ -269,13 +310,19 @@ class DemoScene(Scene):
         enable_layout_probe=False,
         enable_narration=True,
         narration_builder=fake_builder,
-        mux_fn=lambda vp, ap, out: (out.write_bytes(b"muxed"), out)[1],
+        mux_fn=lambda vp, ap, out: (out.write_bytes(ap.read_bytes()), out)[1],
     )
     assert state_tl["status"] == "succeeded"
+    stitch.assert_called_once()
+    assert Path(state_tl["video_path"]).read_bytes() == mixed.read_bytes()
     assert (dir_tl / "timeline_manifest.json").is_file()
     assert "00:00:00.100 --> 00:00:02.100" in (dir_tl / "subtitles.vtt").read_text(encoding="utf-8")
     trace_tl = json.loads((dir_tl / "trace.json").read_text(encoding="utf-8"))
     assert trace_tl["narration_sync_mode"] == "beat_timeline"
+    trajectory = json.loads((dir_tl / "trajectory.json").read_text())
+    assert trajectory["video_path"] == trace_tl["video_path"] == state_tl["video_path"]
+    render = next(step for step in trajectory["steps"] if step["stage"] == "render")
+    assert render["detail"]["missing_bookmarks"] == {"1": ["typo"]}
     assert "narration_beats" in runner_tl.run.call_args.kwargs
 
     # Case 2: fallback when LLM omitted narration_beat (no timeline_manifest emitted)
@@ -309,7 +356,7 @@ class DemoScene(Scene):
 
 
 def test_partial_manifest_falls_back_and_overflow_policy_retry_and_best_restore(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch,
 ) -> None:
     from manim_harness.pipeline.multi_scene import SceneRunResult, merge_scene_subtitles
     from manim_harness.verify.layout_probe import LayoutProbeResult
@@ -456,6 +503,10 @@ class DemoScene(Scene):
         issues=["Minor"],
         formatted_feedback="VLM 6/10",
     )
+    mixed = dir_ov / "narration_timeline.mp3"
+    mixed.write_bytes(b"mixed")
+    stitch = MagicMock(return_value=mixed)
+    monkeypatch.setattr("manim_harness.agent.graph.stitch_audio_from_timeline", stitch)
     state_ov = run_pipeline(
         prompt="Draw",
         output_dir=dir_ov,
@@ -473,6 +524,8 @@ class DemoScene(Scene):
     )
     assert state_ov["status"] == "failed_max_retries"
     assert state_ov["timeline_manifest"] == good_manifest
+    stitch.assert_called_once()
+    assert stitch.call_args.args[1].total_video_sec == good_manifest["total_video_sec"]
     assert (dir_ov / "timeline_manifest.json").is_file()
 
     # 3) merge_scene_subtitles uses scene_1/timeline_manifest.json real timestamps
@@ -759,6 +812,8 @@ def test_restore_clears_manifest_settings_and_multiscene_offset(tmp_path: Path) 
         narration_overflow_policy="retry",
         narration_max_overflow_sec=3.0,
         narration_max_overflow_ratio=1.5,
+        narration_bookmarks_enabled=True,
+        narration_tts_cache_dir="example-cache",
     ).build_narration_sync_config()
     assert cfg.sync_mode == "total_duration_fallback"
     assert cfg.lead_in_sec == 0.2
@@ -766,6 +821,8 @@ def test_restore_clears_manifest_settings_and_multiscene_offset(tmp_path: Path) 
     assert cfg.overflow_policy == "retry"
     assert cfg.max_overflow_sec == 3.0
     assert cfg.max_overflow_ratio == 1.5
+    assert cfg.enable_bookmarks
+    assert cfg.cache_dir == "example-cache"
 
     # 3) merge_scene_subtitles uses Scene 1's manifest.total_video_sec when video file is absent
     plan = _sample_plan(tmp_path)
@@ -819,3 +876,178 @@ def test_restore_clears_manifest_settings_and_multiscene_offset(tmp_path: Path) 
     )
     # Scene 2's first cue must start at 10.0s (Scene 1's manifest.total_video_sec), not 5.6s
     assert "00:00:10.000 --> 00:00:12.000" in out_vtt.read_text(encoding="utf-8")
+
+
+def test_checkpoint_keeps_narration_and_rolls_back_failed_fix(tmp_path: Path, monkeypatch) -> None:
+    from manim_harness.verify.vlm_reviewer import VLMReviewResult
+
+    scene = """from manim import *
+class Demo(Scene):
+    def construct(self):
+        with self.narration_beat(1) as tracker:
+            self.play(Create(Circle()), run_time=tracker.duration)
+"""
+    llm = MagicMock()
+    llm.complete.side_effect = [
+        (json.dumps([{"text": "画<bookmark mark='circle'/>圆"}]), 1, 2),
+        (scene, 1, 2),
+        ("from manim import *\nclass Broken(Scene):\n    def construct(self):\n        (", 1, 2),
+    ]
+    runner = MagicMock()
+    video = tmp_path / "GeneratedScene.mp4"
+    video.write_bytes(b"silent")
+    entry = BeatTimelineEntry(
+        beat_id=1,
+        video_start_sec=0,
+        video_end_sec=2.45,
+        audio_start_sec=0.1,
+        audio_end_sec=2.1,
+        audio_duration_sec=2,
+    )
+    manifest = TimelineManifest(total_video_sec=2.45, entries=[entry]).model_dump()
+    runner.run.return_value = SandboxResult(
+        success=True,
+        exit_code=0,
+        video_path=video,
+        timeline_manifest=manifest,
+    )
+    vlm = MagicMock()
+    vlm.review.side_effect = [
+        RuntimeError("interrupted"),
+        VLMReviewResult(passed=False, score=6, formatted_feedback="Improve layout"),
+    ]
+
+    def synth(text, voice, path, *, return_timings):
+        path.write_bytes(b"spoken")
+        return path, []
+
+    synthesis = MagicMock(side_effect=synth)
+    monkeypatch.setattr("manim_harness.audio.tts.synthesize_edge_tts", synthesis)
+    monkeypatch.setattr("manim_harness.audio.tts.probe_media_duration", lambda *a, **kw: 2)
+    fallback = MagicMock()
+    monkeypatch.setattr("manim_harness.audio.tts.stitch_narration_audio", fallback)
+    mixed = tmp_path / "narration_timeline.mp3"
+    mixed.write_bytes(b"mixed")
+    mix = MagicMock(return_value=mixed)
+    monkeypatch.setattr("manim_harness.agent.graph.stitch_audio_from_timeline", mix)
+    options = {
+        "prompt": "画圆",
+        "output_dir": tmp_path,
+        "runner": runner,
+        "llm_client": llm,
+        "vlm_reviewer": vlm,
+        "max_retries": 2,
+        "enable_layout_probe": False,
+        "enable_memory": False,
+        "checkpoint_db": tmp_path / "checkpoints.db",
+        "mux_fn": lambda vp, ap, out: (out.write_bytes(vp.read_bytes() + ap.read_bytes()), out)[1],
+    }
+    with pytest.raises(RuntimeError, match="interrupted"):
+        run_pipeline(
+            **options,
+            enable_narration=True,
+            narration_sync_config=NarrationSyncConfig(enable_bookmarks=True, cache_dir=""),
+        )
+    fallback.assert_not_called()
+    mix.assert_not_called()
+    assert not (tmp_path / "subtitles.vtt").exists()
+    state = run_pipeline(**options, resume=True)
+    synthesis.assert_called_once()
+    runner.run.assert_called_once()
+    assert runner.run.call_args.kwargs["narration_beats"]["beats"]["1"]["bookmarks"] == {
+        "circle": 1.0
+    }
+    mix.assert_called_once()
+    assert state["used_best_rollback"]
+    assert state["timeline_manifest"] == manifest
+    assert "class Demo" in (tmp_path / "scene.py").read_text()
+    assert Path(state["video_path"]).read_bytes() == b"silentmixed"
+    assert "画圆" in (tmp_path / "subtitles.vtt").read_text()
+
+
+def test_run_pipeline_supports_injected_timeline_stitch_fn_with_mux_fn(tmp_path: Path) -> None:
+    plan = _sample_plan(tmp_path)
+    video_path = tmp_path / "Demo.mp4"
+    video_path.write_bytes(b"silent")
+    manifest = {
+        "sync_mode": "beat_timeline",
+        "total_video_sec": 7.25,
+        "entries": [
+            {
+                "beat_id": 1,
+                "video_start_sec": 0.0,
+                "video_end_sec": 2.45,
+                "audio_start_sec": 0.1,
+                "audio_end_sec": 2.1,
+                "audio_duration_sec": 2.0,
+                "wait_padded_sec": 0.45,
+                "overflow_sec": 0.0,
+            },
+            {
+                "beat_id": 2,
+                "video_start_sec": 2.45,
+                "video_end_sec": 4.4,
+                "audio_start_sec": 2.55,
+                "audio_end_sec": 4.05,
+                "audio_duration_sec": 1.5,
+                "wait_padded_sec": 0.45,
+                "overflow_sec": 0.0,
+            },
+            {
+                "beat_id": 3,
+                "video_start_sec": 4.4,
+                "video_end_sec": 7.25,
+                "audio_start_sec": 4.5,
+                "audio_end_sec": 5.5,
+                "audio_duration_sec": 1.0,
+                "wait_padded_sec": 0.45,
+                "overflow_sec": 0.0,
+            },
+        ],
+    }
+
+    llm = MagicMock()
+    llm.complete.return_value = (
+        "```python\nfrom manim import *\n\nclass Demo(Scene):\n    def construct(self):\n        pass\n```",
+        10,
+        20,
+    )
+    runner = MagicMock()
+    runner.config.image = "manim-harness-sandbox:latest"
+    runner.run.return_value = SandboxResult(
+        success=True,
+        exit_code=0,
+        video_path=video_path,
+        timeline_manifest=manifest,
+    )
+
+    stitch_calls: list[Path] = []
+
+    def fake_timeline_stitch(p: NarrationPlan, m: TimelineManifest, out: Path) -> Path:
+        assert len(p.beats) == 3
+        assert len(m.entries) == 3
+        stitch_calls.append(out)
+        out.write_bytes(b"timeline_mp3")
+        return out
+
+    state = run_pipeline(
+        prompt="Draw axes and curve",
+        output_dir=tmp_path,
+        runner=runner,
+        llm_client=llm,
+        enable_layout_probe=False,
+        enable_vlm_review=False,
+        enable_memory=False,
+        enable_narration=True,
+        narration_builder=lambda **_: plan,
+        timeline_stitch_fn=fake_timeline_stitch,
+        mux_fn=lambda vp, ap, out: (out.write_bytes(vp.read_bytes() + ap.read_bytes()), out)[1],
+    )
+
+    assert len(stitch_calls) == 1
+    assert state["status"] == "succeeded"
+    assert Path(state["video_path"]).read_bytes() == b"silenttimeline_mp3"
+    assert (tmp_path / "timeline_manifest.json").is_file()
+    assert (tmp_path / "subtitles.vtt").is_file()
+    trace = json.loads((tmp_path / "trace.json").read_text(encoding="utf-8"))
+    assert trace["narration_sync_mode"] == "beat_timeline"

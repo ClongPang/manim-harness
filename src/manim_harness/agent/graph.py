@@ -38,6 +38,7 @@ from manim_harness.agent.trajectory import (
 )
 from manim_harness.audio.timeline import (
     NarrationSyncConfig,
+    TimelineManifest,
     analyze_timeline_manifest,
     build_narration_beats_payload,
     is_complete_timeline_manifest,
@@ -49,7 +50,9 @@ from manim_harness.audio.tts import (
     build_narration_plan,
     format_narration_timing_prompt,
     mux_audio_video,
+    render_webvtt,
     resolve_tts_voice,
+    stitch_narration_audio,
 )
 from manim_harness.llm.gateway import gateway_call_context
 from manim_harness.memory.episodic_memory import DualChannelMemoryBank
@@ -224,6 +227,14 @@ def build_graph(
                     "error": out.get("last_error", ""),
                 },
             )
+            if stage == "render" and out.get("timeline_manifest"):
+                missing = {
+                    str(entry["beat_id"]): entry["missing_bookmarks"]
+                    for entry in out["timeline_manifest"]["entries"]
+                    if entry.get("missing_bookmarks")
+                }
+                if missing:
+                    step.detail["missing_bookmarks"] = missing
             if stage == "memory_retrieve":
                 step.detail.update(
                     memory_judge_status=out["memory_judge_status"],
@@ -442,6 +453,7 @@ def run_pipeline(
     tts_voice: str | None = None,
     narration_builder: Callable[..., NarrationPlan] | None = None,
     mux_fn: Callable[[Path, Path, Path], Path | None] | None = None,
+    timeline_stitch_fn: Callable[[NarrationPlan, TimelineManifest, Path], Path | None] | None = None,
     vlm_rubric: str = "",
     style_context: str = "",
     cancel_event: threading.Event | None = None,
@@ -504,52 +516,48 @@ def run_pipeline(
     narration_context = ""
     nar_p_toks = 0
     nar_c_toks = 0
-    if enable_narration:
-        nar_json_path = output_dir / "narration.json"
-        if resume and nar_json_path.is_file():
-            narration_plan = NarrationPlan.model_validate_json(
-                nar_json_path.read_text(encoding="utf-8")
+    nar_json_path = output_dir / "narration.json"
+    if enable_narration and not resume:
+        voice_hint = resolve_tts_voice(prompt, voice=tts_voice)
+        if on_event is not None:
+            on_event({"type": "narration_started", "voice": voice_hint})
+        if narration_builder is not None:
+            narration_plan = narration_builder(
+                prompt=prompt,
+                output_dir=output_dir,
+                llm_client=client,
+                model=model,
+                voice=tts_voice,
             )
-            narration_context = format_narration_timing_prompt(
-                narration_plan,
-                use_beat_context=use_beat_timeline,
+            if resolved_checkpoint_db is not None:
+                nar_json_path.write_text(narration_plan.model_dump_json(indent=2), encoding="utf-8")
+        else:
+            narration_plan = build_narration_plan(
+                prompt=prompt,
+                output_dir=output_dir,
+                llm_client=client,
+                model=model,
+                voice=tts_voice,
+                sandbox_image=runner.config.image,
+                enable_bookmarks=use_beat_timeline and sync_cfg.enable_bookmarks,
+                cache_dir=sync_cfg.cache_dir,
+                defer_stitch=use_beat_timeline,
             )
-        elif not resume:
-            voice_hint = resolve_tts_voice(prompt, voice=tts_voice)
-            if on_event is not None:
-                on_event({"type": "narration_started", "voice": voice_hint})
-            if narration_builder is not None:
-                narration_plan = narration_builder(
-                    prompt=prompt,
-                    output_dir=output_dir,
-                    llm_client=client,
-                    model=model,
-                    voice=tts_voice,
-                )
-            else:
-                narration_plan = build_narration_plan(
-                    prompt=prompt,
-                    output_dir=output_dir,
-                    llm_client=client,
-                    model=model,
-                    voice=tts_voice,
-                    sandbox_image=runner.config.image,
-                )
-            narration_context = format_narration_timing_prompt(
-                narration_plan,
-                use_beat_context=use_beat_timeline,
+        narration_context = format_narration_timing_prompt(
+            narration_plan,
+            use_beat_context=use_beat_timeline,
+        )
+        nar_p_toks = narration_plan.prompt_tokens
+        nar_c_toks = narration_plan.completion_tokens
+        if on_event is not None:
+            on_event(
+                {
+                    "type": "narration_ready",
+                    "voice": narration_plan.voice,
+                    "beats": len(narration_plan.beats),
+                    "total_duration_sec": narration_plan.total_duration_sec,
+                }
             )
-            nar_p_toks = narration_plan.prompt_tokens
-            nar_c_toks = narration_plan.completion_tokens
-            if on_event is not None:
-                on_event(
-                    {
-                        "type": "narration_ready",
-                        "voice": narration_plan.voice,
-                        "beats": len(narration_plan.beats),
-                        "total_duration_sec": narration_plan.total_duration_sec,
-                    }
-                )
 
     active_tracker = ActiveStepTracker()
     graph = build_graph(
@@ -670,6 +678,11 @@ def run_pipeline(
     skip_graph_exec = False
     if resume:
         saved_snapshot = graph.get_state(config)
+        # Resume uses the saved beat payload and script, even without repeating --narration.
+        enable_narration = saved_snapshot.values.get("target_duration_sec") is not None
+        if enable_narration:
+            use_beat_timeline = saved_snapshot.values.get("narration_beats_payload") is not None
+            narration_plan = NarrationPlan.model_validate_json(nar_json_path.read_bytes())
         if not saved_snapshot.next:
             final_state = dict(saved_snapshot.values)
             skip_graph_exec = True
@@ -732,7 +745,6 @@ def run_pipeline(
         raise
 
     _restore_best_artifact(final_state, output_dir)
-    persist_trajectory(final_state)
 
     scene_path = output_dir / "scene.py"
     scene_path.write_text(final_state.get("current_code", ""), encoding="utf-8")
@@ -740,40 +752,52 @@ def run_pipeline(
     narration_sync_mode: str | None = None
     if narration_plan is not None and final_state.get("video_path"):
         raw_manifest = final_state.get("timeline_manifest")
-        chosen_audio_path: str | None = narration_plan.audio_path
+        timeline_mp3 = None
         if use_beat_timeline and is_complete_timeline_manifest(raw_manifest, narration_plan):
-            manifest = analyze_timeline_manifest(
-                raw_manifest,
-                narration_plan,
-                config=sync_cfg,
-            )
-            timeline_mp3: Path | None = None
-            if mux_fn is None:
+            manifest = analyze_timeline_manifest(raw_manifest, narration_plan, config=sync_cfg)
+            timeline_out = output_dir / "narration_timeline.mp3"
+            if timeline_stitch_fn is not None:
+                timeline_mp3 = timeline_stitch_fn(narration_plan, manifest, timeline_out)
+            else:
                 timeline_mp3 = stitch_audio_from_timeline(
                     narration_plan,
                     manifest,
-                    output_dir / "narration_timeline.mp3",
+                    timeline_out,
                     config=sync_cfg,
                     sandbox_image=runner.config.image,
                 )
-            if mux_fn is not None or timeline_mp3 is not None:
-                narration_sync_mode = "beat_timeline"
-                (output_dir / "timeline_manifest.json").write_text(
-                    manifest.model_dump_json(indent=2),
-                    encoding="utf-8",
-                )
-                (output_dir / "subtitles.vtt").write_text(
-                    render_webvtt_from_timeline(narration_plan, manifest),
-                    encoding="utf-8",
-                )
-                if timeline_mp3 is not None:
-                    chosen_audio_path = str(timeline_mp3)
-            else:
-                narration_sync_mode = "total_duration_fallback"
+
+        manifest_path = output_dir / "timeline_manifest.json"
+        subtitles_path = output_dir / "subtitles.vtt"
+        if timeline_mp3 is not None:
+            narration_sync_mode = "beat_timeline"
+            chosen_audio_path = str(timeline_mp3)
+            manifest_path.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+            subtitles_path.write_text(
+                render_webvtt_from_timeline(narration_plan, manifest), encoding="utf-8"
+            )
         else:
             narration_sync_mode = "total_duration_fallback"
+            chosen_audio_path = narration_plan.audio_path
+            # A previous timeline mix cannot serve as the fixed-duration fallback.
+            if not chosen_audio_path or (
+                Path(chosen_audio_path).resolve() == (output_dir / "narration_timeline.mp3").resolve()
+            ):
+                fallback = stitch_narration_audio(
+                    [Path(b.audio_path) for b in narration_plan.beats],
+                    output_dir / "narration.mp3",
+                    sandbox_image=runner.config.image,
+                )
+                chosen_audio_path = str(fallback) if fallback else None
+            if manifest_path.exists() or not subtitles_path.exists():
+                subtitles_path.write_text(render_webvtt(narration_plan.beats), encoding="utf-8")
+            manifest_path.unlink(missing_ok=True)
 
+        muxed = None
         if chosen_audio_path:
+            if narration_plan.audio_path != chosen_audio_path:
+                narration_plan = narration_plan.model_copy(update={"audio_path": chosen_audio_path})
+                nar_json_path.write_text(narration_plan.model_dump_json(indent=2), encoding="utf-8")
             muxer = mux_fn or (
                 lambda vp, ap, out: mux_audio_video(vp, ap, out, sandbox_image=runner.config.image)
             )
@@ -782,9 +806,14 @@ def run_pipeline(
                 Path(chosen_audio_path),
                 output_dir / "GeneratedScene_narrated.mp4",
             )
-            if muxed is not None and muxed.exists():
-                final_state["video_path"] = str(muxed)
+        if muxed is not None and muxed.is_file() and muxed.stat().st_size:
+            final_state["video_path"] = str(muxed)
+        elif final_state.get("status") == "succeeded":
+            final_state["status"] = "error"
+            final_state["last_error"] = "Narration mux failed. Only the silent video is available."
+            logger.error(final_state["last_error"])
 
+    persist_trajectory(final_state)
     _write_trace(
         output_dir=output_dir,
         final_state=final_state,

@@ -69,6 +69,8 @@ class Settings(BaseSettings):
 
     # Audio narration timeline synchronization
     narration_sync_mode: Literal["beat_timeline", "total_duration_fallback"] = "beat_timeline"
+    narration_bookmarks_enabled: bool = False
+    narration_tts_cache_dir: str = "data/tts_cache"
     narration_lead_in_sec: float = 0.10
     narration_tail_pad_sec: float = 0.35
     narration_overflow_policy: Literal["extend_silence", "warn", "retry"] = "extend_silence"
@@ -81,6 +83,8 @@ class Settings(BaseSettings):
 
         return NarrationSyncConfig(
             sync_mode=self.narration_sync_mode,
+            enable_bookmarks=self.narration_bookmarks_enabled,
+            cache_dir=self.narration_tts_cache_dir,
             lead_in_sec=self.narration_lead_in_sec,
             tail_pad_sec=self.narration_tail_pad_sec,
             overflow_policy=self.narration_overflow_policy,

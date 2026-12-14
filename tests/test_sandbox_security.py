@@ -40,6 +40,30 @@ class SquareToCircle(Scene):
 
 
 @pytest.mark.docker
+def test_offline_tracker_with_read_only_beats(live_runner: DockerSandboxRunner, tmp_path: Path) -> None:
+    code = """
+from manim import *
+import os
+
+class NarratedScene(Scene):
+    def construct(self):
+        assert os.statvfs("/work/narration_beats.json").f_flag & os.ST_RDONLY
+        with self.narration_beat(1) as tracker:
+            dot = Dot()
+            self.play(FadeIn(dot), run_time=tracker.time_until_bookmark("move"))
+            assert abs(tracker.elapsed - 0.4) < 0.07
+            self.play(dot.animate.shift(RIGHT), run_time=tracker.get_remaining_duration())
+"""
+    beat = {"audio_duration_sec": 1.0, "bookmarks": {"move": 0.3}}
+    result = live_runner.run(code, tmp_path, narration_beats={"beats": {"1": beat}})
+    assert result.success, result.error_summary
+    entry = result.timeline_manifest["entries"][0]
+    assert not entry["missing_bookmarks"]
+    assert entry["overflow_sec"] == 0
+    assert entry["video_end_sec"] == pytest.approx(1.45, abs=0.08)
+
+
+@pytest.mark.docker
 def test_sandbox_blocks_network_access(live_runner: DockerSandboxRunner, tmp_path: Path) -> None:
     code = """
 import urllib.request

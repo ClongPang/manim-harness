@@ -390,6 +390,7 @@ class HarnessNodeSet:
                 "layout_passed": False,
                 "video_path": str(result.video_path) if result.video_path else None,
                 "last_error": "Layout probe result missing or invalid",
+                "timeline_manifest": manifest_for_state,
                 "visual_status": "ungraded",
                 "history": history,
                 **best_updates,
@@ -672,6 +673,10 @@ class HarnessNodeSet:
         fixed_code = extract_python_code(raw_text)
         return {
             "current_code": fixed_code,
+            # The next attempt has no rendered artifacts or score until its own checks run.
+            "video_path": None,
+            "timeline_manifest": None,
+            "last_vlm_score": None,
             "status": "fixed",
             "precheck_passed": False,
             "layout_passed": None,

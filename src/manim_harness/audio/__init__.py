@@ -19,6 +19,7 @@ from manim_harness.audio.timeline import (
 from manim_harness.audio.tts import (
     NarrationBeat,
     NarrationPlan,
+    WordTiming,
     build_narration_plan,
     build_vtt_cues,
     compute_beat_timing,
@@ -30,6 +31,7 @@ from manim_harness.audio.tts import (
     render_webvtt,
     resolve_tts_voice,
     stitch_narration_audio,
+    strip_and_parse_bookmarks,
     synthesize_edge_tts,
 )
 
@@ -39,6 +41,7 @@ __all__ = [
     "NarrationPlan",
     "NarrationSyncConfig",
     "TimelineManifest",
+    "WordTiming",
     "analyze_timeline_manifest",
     "build_combined_wrapper_source",
     "build_narration_beats_payload",
@@ -61,5 +64,6 @@ __all__ = [
     "resolve_tts_voice",
     "stitch_audio_from_timeline",
     "stitch_narration_audio",
+    "strip_and_parse_bookmarks",
     "synthesize_edge_tts",
 ]

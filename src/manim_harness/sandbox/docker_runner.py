@@ -194,6 +194,10 @@ class DockerSandboxRunner:
                     "MPLCONFIGDIR=/tmp/.mpl",
                 ]
             )
+        cmd.extend(["-v", f"{work_dir.resolve()}:/work:rw"])
+        beats_path = work_dir / "narration_beats.json"
+        if beats_path.is_file():
+            cmd.extend(["-v", f"{beats_path.resolve()}:/work/narration_beats.json:ro"])
         cmd.extend(
             [
                 f"--memory={self.config.memory_limit}",
@@ -202,8 +206,6 @@ class DockerSandboxRunner:
                 f"--pids-limit={self.config.pids_limit}",
                 "--cap-drop=ALL",
                 "--security-opt=no-new-privileges:true",
-                "-v",
-                f"{work_dir.resolve()}:/work:rw",
                 "-w",
                 "/work",
                 self.config.image,

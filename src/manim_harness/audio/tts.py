@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -12,9 +14,13 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
+from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from filelock import FileLock
+from pydantic import BaseModel, Field, ValidationError
 
+_BOOKMARK_RE = re.compile(r"</?bookmark\b[^>]*>", re.IGNORECASE)
+_MARK_RE = re.compile(r"""\bmark\s*=\s*(['"])([\w.:-]+)\1""", re.IGNORECASE)
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 
@@ -38,6 +44,22 @@ class _LLMCompleteClient(Protocol):
         ...
 
 
+class WordTiming(BaseModel):
+    """Spoken word relative to the audio start and the cleaned text."""
+
+    text: str
+    start_sec: float
+    duration_sec: float
+    char_start: int | None = None
+    char_end: int | None = None
+
+
+class _AudioTiming(BaseModel):
+    audio_duration_sec: float = Field(gt=0, allow_inf_nan=False)
+    word_timings: list[WordTiming] = Field(default_factory=list)
+    audio_sha256: str = ""
+
+
 class NarrationBeat(BaseModel):
     """Single spoken sentence and its derived Manim animation timing budget."""
 
@@ -49,6 +71,9 @@ class NarrationBeat(BaseModel):
     target_run_time: float
     target_wait_time: float
     total_sec: float
+    raw_text: str = ""
+    bookmarks: dict[str, float] = Field(default_factory=dict)
+    word_timings: list[WordTiming] = Field(default_factory=list)
 
 
 class NarrationPlan(BaseModel):
@@ -95,9 +120,26 @@ def format_narration_timing_prompt(
         f"A synchronized {plan.total_duration_sec:.2f}s voiceover track ({plan.voice}) will be muxed onto your rendered video.",
     ]
     if use_beat_context:
-        lines.append(
-            "Wrap each beat's animations inside `with self.narration_beat(i):` (provided automatically by the sandbox runtime) so timing and padding stay beat-aligned:"
+        lines.extend(
+            [
+                "Use each beat once, in order. The sandbox supplies the tracker and auto-pads.",
+                "Keep ALL plays and waits inside beat blocks. Omit any extra closing pause.",
+                "For one play use run_time=tracker.duration. Multiple plays share ONE budget.",
+                "Allocate fractions to earlier plays. Always call tracker.get_remaining_duration()",
+                "at the final play. Avoid manual time subtraction.",
+                "For loops, group each iteration into one play. Recompute its run_time each turn",
+                "as tracker.get_remaining_duration() / (n - i) for i in range(n).",
+                "Example for two plays (adapt the objects to the visual cue):",
+                "with self.narration_beat(1) as tracker:",
+                "    self.play(Create(axes), run_time=tracker.duration * 0.3)",
+                "    self.play(Create(curve), run_time=tracker.get_remaining_duration())",
+            ]
         )
+        if any(b.bookmarks for b in plan.beats):
+            lines.append(
+                "Use the listed bookmarks in their own beat. To start a highlight on a word, "
+                "finish the preceding play at that mark, then play the highlight."
+            )
     else:
         lines.append(
             "Synchronize every animation step with the spoken beats below using explicit `run_time=...` and `self.wait(...)` calls:"
@@ -106,10 +148,16 @@ def format_narration_timing_prompt(
     for b in plan.beats:
         if use_beat_context:
             lines.append(
-                f"- Beat {b.index} (`with self.narration_beat({b.index}):`, {b.total_sec:.2f}s total | audio={b.audio_duration_sec:.2f}s): "
-                f'Spoken: "{b.text}" | Visual: {b.visual_cue} | '
-                f"Suggested `run_time={b.target_run_time:.2f}`, `self.wait({b.target_wait_time:.2f})` (runtime auto-pads if shorter)."
+                f"- Beat {b.index} (`with self.narration_beat({b.index}) as tracker:`, "
+                f'audio={b.audio_duration_sec:.2f}s): Spoken: "{b.text}" | Visual: {b.visual_cue}'
             )
+            if b.bookmarks:
+                names = ", ".join(f"{k} ({v:.3f}s)" for k, v in b.bookmarks.items())
+                first = next(iter(b.bookmarks))
+                lines.append(
+                    f"  Bookmarks from audio start: {names}. "
+                    f'Example: run_time=tracker.time_until_bookmark("{first}")'
+                )
         else:
             lines.append(
                 f"- Beat {b.index} ({b.total_sec:.2f}s total | audio={b.audio_duration_sec:.2f}s): "
@@ -185,18 +233,100 @@ def _parse_beats_json(raw_text: str) -> list[dict[str, Any]] | None:
     return None
 
 
+def strip_and_parse_bookmarks(raw_text: str) -> tuple[str, dict[str, int]]:
+    """Record offsets in the same whitespace-normalized text sent to TTS."""
+    chars: list[str] = []
+    offsets: dict[str, int] = {}
+    cursor = 0
+
+    def append_text(segment: str) -> None:
+        for char in segment:
+            if char.isspace():
+                if chars and chars[-1] != " ":
+                    chars.append(" ")
+            else:
+                chars.append(char)
+
+    for match in _BOOKMARK_RE.finditer(raw_text):
+        append_text(raw_text[cursor : match.start()])
+        cursor = match.end()
+        name = _MARK_RE.search(match[0])
+        if not name:
+            continue
+        mark = name[2]
+        if mark in offsets:
+            logging.getLogger(__name__).warning("Ignoring duplicate bookmark %s", mark)
+        else:
+            offsets[mark] = len(chars)
+    append_text(raw_text[cursor:])
+    clean = "".join(chars).rstrip()
+    return clean, {name: min(pos, len(clean)) for name, pos in offsets.items()}
+
+
+def _align_words(text: str, words: list[WordTiming]) -> None:
+    """Fill optional character spans for both streamed and injected word timings."""
+    lower_text = text.lower()
+    can_lower = len(lower_text) == len(text)
+    cursor = 0
+    for word in words:
+        if (
+            word.char_start is not None
+            and word.char_end is not None
+            and cursor <= word.char_start < word.char_end <= len(text)
+        ):
+            cursor = word.char_end
+            continue
+        start = text.find(word.text, cursor) if word.text else -1
+        if start < 0 and word.text and can_lower:
+            word_lower = word.text.lower()
+            if len(word_lower) == len(word.text):
+                start = lower_text.find(word_lower, cursor)
+        if start < 0:
+            word.char_start = word.char_end = None
+            continue
+        word.char_start = start
+        cursor = word.char_end = start + len(word.text)
+
+
+def _map_bookmarks(text: str, offsets: dict[str, int], timing: _AudioTiming) -> dict[str, float]:
+    duration = timing.audio_duration_sec
+    words = [w for w in timing.word_timings if w.char_end is not None and w.char_start is not None]
+    result = {}
+    for name, pos in offsets.items():
+        seconds = duration * pos / max(1, len(text))
+        for word in words:
+            if word.char_end > pos:
+                fraction = max(0, pos - word.char_start) / (word.char_end - word.char_start)
+                seconds = word.start_sec + fraction * word.duration_sec
+                break
+        else:
+            if words:
+                seconds = words[-1].start_sec + words[-1].duration_sec
+        result[name] = round(min(duration, seconds), 3)
+    return result
+
+
 def generate_narration_beats(
     prompt: str,
     llm_client: _LLMCompleteClient,
     model: str,
     max_beats: int = 4,
+    *,
+    enable_bookmarks: bool = False,
 ) -> tuple[list[dict[str, str]], int, int]:
     """Generate 2..max_beats spoken narration segments aligned with visual cues."""
+    system_prompt = _NARRATION_SCRIPT_SYSTEM_PROMPT.format(max_beats=max_beats)
+    if enable_bookmarks:
+        system_prompt += (
+            "Insert one or two <bookmark mark='name'/> tags in each text immediately before "
+            "key spoken words for visual changes. Use unique short ASCII names per beat. "
+            "Example: 现在画出<bookmark mark='tangent'/>切线。 Keep visual_cue free of tags."
+        )
     raw_text, p_toks, c_toks = llm_client.complete(
         [
             {
                 "role": "system",
-                "content": _NARRATION_SCRIPT_SYSTEM_PROMPT.format(max_beats=max_beats),
+                "content": system_prompt,
             },
             {
                 "role": "user",
@@ -206,40 +336,100 @@ def generate_narration_beats(
         model,
     )
     parsed = _parse_beats_json(raw_text)
-    if not parsed:
-        return [{"text": prompt.strip(), "visual_cue": prompt.strip()}], p_toks, c_toks
-
     beats: list[dict[str, str]] = []
-    for item in parsed[:max_beats]:
+    for item in parsed or []:
         text = str(item.get("text", "") or "").strip()
-        cue = str(item.get("visual_cue", "") or "").strip() or text
-        if text:
-            beats.append({"text": text, "visual_cue": cue})
+        if not _BOOKMARK_RE.sub("", text).strip():
+            continue
+        cue = str(item.get("visual_cue", "") or "").strip()
+        beats.append({"text": text, "visual_cue": cue or _BOOKMARK_RE.sub("", text)})
+        if len(beats) == max_beats:
+            break
     if not beats:
+        if not _BOOKMARK_RE.sub("", prompt).strip():
+            raise ValueError("Narration needs spoken text after removing bookmarks")
         beats = [{"text": prompt.strip(), "visual_cue": prompt.strip()}]
     return beats, p_toks, c_toks
 
 
-def synthesize_edge_tts(text: str, voice: str, output_path: Path) -> Path:
-    """Synthesize spoken audio using Microsoft Edge TTS (no API key required)."""
+def synthesize_edge_tts(
+    text: str, voice: str, output_path: Path, *, return_timings: bool = False
+) -> Path | tuple[Path, list[WordTiming]]:
+    """Stream audio and word events together, retaining the original Path-only API."""
     import edge_tts
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    words: list[WordTiming] = []
 
     async def _save() -> None:
-        communicate = edge_tts.Communicate(text=text, voice=voice)
-        await communicate.save(str(output_path))
+        communicate = edge_tts.Communicate(text=text, voice=voice, boundary="WordBoundary")
+        with output_path.open("wb") as audio:
+            async for chunk in communicate.stream():
+                if chunk["type"] == "audio":
+                    audio.write(chunk["data"])
+                elif chunk["type"] == "WordBoundary":
+                    token = chunk["text"]
+                    word = WordTiming(
+                        text=token,
+                        start_sec=chunk["offset"] / 10_000_000,
+                        duration_sec=chunk["duration"] / 10_000_000,
+                    )
+                    words.append(word)
 
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         asyncio.run(_save())
-        return output_path
-
-    # Already inside a running event loop: execute asyncio.run in a worker thread.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        pool.submit(asyncio.run, _save()).result()
+    else:
+        # Already inside a running event loop: execute asyncio.run in a worker thread.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(asyncio.run, _save()).result()
+    if not output_path.stat().st_size:
+        raise ValueError("Edge TTS returned no audio")
+    if return_timings:
+        _align_words(text, words)
+        return output_path, words
     return output_path
+
+
+def _cached_synthesis(
+    cache_dir: Path,
+    voice: str,
+    text: str,
+    output: Path,
+    synthesize: Callable[[str, Path], _AudioTiming],
+) -> _AudioTiming:
+    """Serialize concurrent synthesis of identical audio, independent of bookmark placement."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(f"{voice}\n{text}".encode()).hexdigest()
+    audio = cache_dir / f"{key}.mp3"
+    meta = cache_dir / f"{key}.meta.json"
+    with FileLock(str(cache_dir / f"{key}.lock")):
+        if audio.is_file() and audio.stat().st_size and meta.is_file():
+            try:
+                timing = _AudioTiming.model_validate_json(meta.read_bytes())
+            except ValidationError:
+                pass  # Regenerate an incomplete cache entry.
+            else:
+                if timing.audio_sha256 == hashlib.sha256(audio.read_bytes()).hexdigest():
+                    shutil.copy2(audio, output)
+                    return timing
+
+        timing = synthesize(text, output)
+        if not output.stat().st_size:
+            raise ValueError("TTS produced an empty audio file")
+        timing.audio_sha256 = hashlib.sha256(output.read_bytes()).hexdigest()
+        tmp_audio = cache_dir / f"{key}.{uuid4().hex}.tmp"
+        tmp_meta = cache_dir / f"{key}.{uuid4().hex}.tmp"
+        try:
+            shutil.copy2(output, tmp_audio)
+            tmp_meta.write_text(timing.model_dump_json(), encoding="utf-8")
+            os.replace(tmp_audio, audio)
+            os.replace(tmp_meta, meta)
+        finally:
+            tmp_audio.unlink(missing_ok=True)
+            tmp_meta.unlink(missing_ok=True)
+        return timing
 
 
 def _run_docker_media_cmd(
@@ -327,8 +517,8 @@ def stitch_narration_audio(
     sandbox_image: str = "manim-harness-sandbox:latest",
 ) -> Path | None:
     """Stitch per-beat MP3 tracks with pause_sec silence between beats into one MP3."""
-    existing = [p.resolve() for p in beat_paths if p.exists() and p.is_file()]
-    if not existing:
+    existing = [p.resolve() for p in beat_paths if p.is_file()]
+    if not existing or len(existing) != len(beat_paths):
         return None
 
     output_mp3 = output_mp3.resolve()
@@ -400,14 +590,12 @@ def stitch_narration_audio(
                 f"/work/{output_mp3.relative_to(common_root).as_posix()}",
             ]
         )
-        _run_docker_media_cmd(common_root, cmd_args, sandbox_image=sandbox_image, timeout=60)
-        if output_mp3.exists() and output_mp3.stat().st_size > 0:
+        proc = _run_docker_media_cmd(common_root, cmd_args, sandbox_image=sandbox_image, timeout=60)
+        if proc.returncode == 0 and output_mp3.exists() and output_mp3.stat().st_size > 0:
             return output_mp3
-    except Exception:  # noqa: BLE001, S110 - fall back to the first audio segment
+    except Exception:  # noqa: BLE001, S110 - report a failed stitch to the caller
         pass
-
-    shutil.copy2(existing[0], output_mp3)
-    return output_mp3
+    return None
 
 
 def build_narration_plan(
@@ -420,7 +608,10 @@ def build_narration_plan(
     pause_sec: float = 0.4,
     max_beats: int = 4,
     sandbox_image: str = "manim-harness-sandbox:latest",
-    synth_fn: Callable[[str, str, Path], Path] | None = None,
+    enable_bookmarks: bool = False,
+    cache_dir: str | Path | None = None,
+    defer_stitch: bool = False,
+    synth_fn: Callable[[str, str, Path], Path | tuple[Path, list[WordTiming]]] | None = None,
     duration_fn: Callable[[Path], float] | None = None,
     stitch_fn: Callable[[list[Path], Path, float], Path | None] | None = None,
 ) -> NarrationPlan:
@@ -435,9 +626,9 @@ def build_narration_plan(
         llm_client=llm_client,
         model=model,
         max_beats=max_beats,
+        enable_bookmarks=enable_bookmarks,
     )
 
-    synthesizer = synth_fn or synthesize_edge_tts
     prober = duration_fn or (lambda p: probe_media_duration(p, sandbox_image=sandbox_image))
     stitcher = stitch_fn or (
         lambda ps, out, p_sec: stitch_narration_audio(
@@ -445,18 +636,40 @@ def build_narration_plan(
         )
     )
 
+    def synthesize(text: str, output: Path) -> _AudioTiming:
+        result = (
+            synth_fn(text, resolved_voice, output)
+            if synth_fn
+            else synthesize_edge_tts(text, resolved_voice, output, return_timings=True)
+        )
+        timing = _AudioTiming(
+            audio_duration_sec=prober(output),
+            word_timings=result[1] if isinstance(result, tuple) else [],
+        )
+        if synth_fn:
+            _align_words(text, timing.word_timings)
+        return timing
+
     beats: list[NarrationBeat] = []
     beat_paths: list[Path] = []
     for idx, item in enumerate(raw_beats, start=1):
         beat_mp3 = audio_dir / f"beat_{idx:02d}.mp3"
-        synthesizer(item["text"], resolved_voice, beat_mp3)
-        dur = prober(beat_mp3)
+        raw = item["text"]
+        text, offsets = strip_and_parse_bookmarks(raw)
+        if cache_dir:
+            timing = _cached_synthesis(Path(cache_dir), resolved_voice, text, beat_mp3, synthesize)
+        else:
+            timing = synthesize(text, beat_mp3)
+        dur = timing.audio_duration_sec
         run_t, wait_t, total_t = compute_beat_timing(dur, pause_sec=pause_sec)
         beats.append(
             NarrationBeat(
                 index=idx,
-                text=item["text"],
-                visual_cue=item["visual_cue"],
+                text=text,
+                raw_text=raw if raw != text else "",
+                visual_cue=strip_and_parse_bookmarks(item["visual_cue"])[0],
+                bookmarks=_map_bookmarks(text, offsets, timing) if enable_bookmarks else {},
+                word_timings=timing.word_timings,
                 audio_path=str(beat_mp3),
                 audio_duration_sec=round(dur, 3),
                 target_run_time=run_t,
@@ -466,7 +679,9 @@ def build_narration_plan(
         )
         beat_paths.append(beat_mp3)
 
-    stitched_mp3 = stitcher(beat_paths, output_dir / "narration.mp3", pause_sec)
+    stitched_mp3 = (
+        None if defer_stitch else stitcher(beat_paths, output_dir / "narration.mp3", pause_sec)
+    )
     total_duration = round(sum(b.total_sec for b in beats), 2)
     plan = NarrationPlan(
         voice=resolved_voice,
@@ -480,10 +695,8 @@ def build_narration_plan(
         plan.model_dump_json(indent=2),
         encoding="utf-8",
     )
-    (output_dir / "subtitles.vtt").write_text(
-        render_webvtt(beats),
-        encoding="utf-8",
-    )
+    if not defer_stitch:
+        (output_dir / "subtitles.vtt").write_text(render_webvtt(beats), encoding="utf-8")
     return plan
 
 
@@ -534,8 +747,8 @@ def mux_audio_video(
             f"/work/{a_in.relative_to(common_root).as_posix()}",
             f"/work/{output_path.relative_to(common_root).as_posix()}",
         )
-        _run_docker_media_cmd(common_root, cmd_args, sandbox_image=sandbox_image, timeout=120)
-        if output_path.exists() and output_path.stat().st_size > 0:
+        proc = _run_docker_media_cmd(common_root, cmd_args, sandbox_image=sandbox_image, timeout=120)
+        if proc.returncode == 0 and output_path.exists() and output_path.stat().st_size > 0:
             return output_path
     except Exception:  # noqa: BLE001, S110 - optional mux failure returns None
         pass

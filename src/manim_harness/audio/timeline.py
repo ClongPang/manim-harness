@@ -22,6 +22,8 @@ class NarrationSyncConfig(BaseModel):
     """Configuration governing beat-timeline audio/video/subtitle synchronization."""
 
     sync_mode: Literal["beat_timeline", "total_duration_fallback"] = "beat_timeline"
+    enable_bookmarks: bool = False
+    cache_dir: str = "data/tts_cache"
     lead_in_sec: float = 0.10
     tail_pad_sec: float = 0.35
     overflow_policy: Literal["extend_silence", "warn", "retry"] = "extend_silence"
@@ -42,6 +44,7 @@ class BeatTimelineEntry(BaseModel):
     audio_duration_sec: float
     wait_padded_sec: float = 0.0
     overflow_sec: float = 0.0
+    missing_bookmarks: list[str] = Field(default_factory=list)
 
 
 class TimelineManifest(BaseModel):
@@ -63,7 +66,10 @@ def build_narration_beats_payload(
         "lead_in_sec": cfg.lead_in_sec,
         "tail_pad_sec": cfg.tail_pad_sec,
         "beats": {
-            str(b.index): {"audio_duration_sec": float(b.audio_duration_sec)}
+            str(b.index): {
+                "audio_duration_sec": float(b.audio_duration_sec),
+                "bookmarks": b.bookmarks,
+            }
             for b in plan.beats
         },
     }
@@ -112,6 +118,41 @@ def _nar_flush_manifest() -> None:
         pass
 
 
+class _NarBeatTracker:
+    """Read the scene clock relative to the start of one narration beat."""
+
+    def __init__(self, beat_id, renderer, t_start, audio_duration_sec, lead_in_sec,
+                 bookmarks=None, fallback_duration_sec=3.0):
+        self.beat_id = int(beat_id)
+        self._renderer = renderer
+        self._t_start = t_start
+        self._lead_in = lead_in_sec
+        self._audio_dur = audio_duration_sec if audio_duration_sec > 0 else fallback_duration_sec
+        self._bookmarks = bookmarks or {}
+        self.missing_bookmarks = []
+
+    @property
+    def duration(self) -> float:
+        return round(self._audio_dur, 3)
+
+    @property
+    def elapsed(self) -> float:
+        now = float(getattr(self._renderer, "time", self._t_start))
+        return max(0.0, now - self._t_start)
+
+    def get_remaining_duration(self, min_sec: float = 0.1) -> float:
+        return round(max(0.1, min_sec, self._lead_in + self._audio_dur - self.elapsed), 3)
+
+    def time_until_bookmark(self, mark: str, min_sec: float = 0.1, fallback_sec: float = 0.5) -> float:
+        if mark in self._bookmarks:
+            remaining = self._lead_in + self._bookmarks[mark] - self.elapsed
+        else:
+            if mark not in self.missing_bookmarks:
+                self.missing_bookmarks.append(mark)
+            remaining = min(fallback_sec, self.get_remaining_duration())
+        return round(max(0.1, min_sec, remaining), 3)
+
+
 @_nar_contextlib.contextmanager
 def _narration_beat(self, beat_id: int):
     global _NAR_TOTAL_VIDEO_SEC
@@ -123,9 +164,9 @@ def _narration_beat(self, beat_id: int):
 
     renderer = getattr(self, "renderer", None)
     t_start = float(getattr(renderer, "time", 0.0))
-    yield
-    t_after = float(getattr(renderer, "time", t_start))
-    elapsed = max(0.0, t_after - t_start)
+    tracker = _NarBeatTracker(beat_id, renderer, t_start, audio_dur, lead_in, beat_info.get("bookmarks"))
+    yield tracker
+    elapsed = tracker.elapsed
     required = (lead_in + audio_dur + tail_pad) if audio_dur > 0.0 else 0.0
 
     wait_padded = 0.0
@@ -147,6 +188,7 @@ def _narration_beat(self, beat_id: int):
         "audio_duration_sec": round(audio_dur, 3),
         "wait_padded_sec": wait_padded,
         "overflow_sec": overflow,
+        "missing_bookmarks": tracker.missing_bookmarks,
     }
     entries = getattr(self, "_nar_timeline_entries", None)
     if entries is None:
@@ -162,6 +204,10 @@ _nar_orig_tear_down = manim.Scene.tear_down
 
 
 def _nar_wrapped_tear_down(self, *args, **kwargs):
+    global _NAR_TOTAL_VIDEO_SEC
+    # A legacy scene may include an outro after the last narrated block.
+    renderer = getattr(self, "renderer", None)
+    _NAR_TOTAL_VIDEO_SEC = max(_NAR_TOTAL_VIDEO_SEC, float(getattr(renderer, "time", 0.0)))
     _nar_flush_manifest()
     return _nar_orig_tear_down(self, *args, **kwargs)
 
@@ -406,8 +452,8 @@ def stitch_audio_from_timeline(
                 f"/work/{output_mp3.relative_to(common_root).as_posix()}",
             ]
         )
-        _run_docker_media_cmd(common_root, cmd_args, sandbox_image=sandbox_image, timeout=60)
-        if output_mp3.exists() and output_mp3.stat().st_size > 0:
+        proc = _run_docker_media_cmd(common_root, cmd_args, sandbox_image=sandbox_image, timeout=60)
+        if proc.returncode == 0 and output_mp3.exists() and output_mp3.stat().st_size > 0:
             return output_mp3
     except Exception:  # noqa: BLE001, S110
         pass

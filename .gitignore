@@ -16,6 +16,7 @@ build/
 
 # Generated artifacts & databases
 outputs/
+data/tts_cache/
 eval_outputs/
 eval_outputs_*/
 eval_manibench/
