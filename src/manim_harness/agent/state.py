@@ -34,6 +34,7 @@ class HarnessState(TypedDict):
     enable_memory: bool
     retrieved_memory_context: str
     retrieved_memory_ids: list[int]
+    memory_judge_status: str
     memory_pos_hits: int
     memory_neg_hits: int
     memory_saved_pos: int

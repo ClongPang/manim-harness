@@ -26,6 +26,17 @@ class MemoryEntry(BaseModel):
     created_at: str
 
 
+class CandidateMemory(BaseModel, frozen=True):
+    """A read-only retrieval result before the injection decision."""
+
+    entry: MemoryEntry
+    gate_relevance: float
+    rank_score: float
+
+
+AcceptedMemory = tuple[MemoryEntry, bool]  # entry, include_code
+
+
 Embedder = Callable[[str], list[float] | None]
 
 

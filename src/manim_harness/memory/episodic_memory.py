@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -13,6 +14,8 @@ from manim_harness.memory.distill import (
     extract_lessons_from_trace,
 )
 from manim_harness.memory.models import (
+    AcceptedMemory,
+    CandidateMemory,
     Embedder,
     LiteLLMEmbedder,
     MemoryEntry,
@@ -25,6 +28,82 @@ from manim_harness.memory.text_features import (
     _tokenize_with_bigrams,
 )
 from manim_harness.memory.vector_index import FaissVectorIndex, VectorIndex
+
+
+@dataclass(frozen=True)
+class _MemorySignals:
+    entry: MemoryEntry
+    semantic: float | None
+    lexical: float
+    bm25: float
+
+    @property
+    def relevance(self) -> float:
+        """Original thresholds apply to the hybrid relevance, never to an RRF score."""
+        if self.semantic is not None:
+            sem = max(0.0, self.semantic)
+            return 0.70 * sem + 0.30 * self.bm25 if self.bm25 > 0.05 else sem
+        return 0.60 * self.bm25 + 0.40 * self.lexical if self.bm25 > 0.05 else self.lexical
+
+    def eligible(self, threshold: float, wide: bool) -> bool:
+        if not wide:
+            return self.relevance >= threshold
+        if self.semantic is None:
+            return self.bm25 > 0 or self.lexical > 0
+        return max(self.semantic, self.lexical) >= threshold
+
+    @property
+    def quality(self) -> float:
+        e = self.entry
+        utility = (e.used_success + 1.0) / (e.used_success + e.used_fail + 2.0)
+        return 0.5 * (min(10, max(1, e.score)) / 10.0) + 0.5 * utility
+
+
+def _rrf_scores(rows: list[_MemorySignals]) -> dict[int, float]:
+    """Normalize reciprocal rank fusion independently for each channel."""
+    fused = {row.entry.id: 0.0 for row in rows}
+    active = 0
+    for signal in ("semantic", "bm25", "lexical"):
+        ranked = [(getattr(row, signal) or 0.0, row.entry.id) for row in rows]
+        ranked = sorted((pair for pair in ranked if pair[0] > 0), reverse=True)
+        if ranked:
+            active += 1
+        for rank, (_, key) in enumerate(ranked, 1):
+            fused[key] += 61 / (60 + rank)
+    return {key: score / max(active, 1) for key, score in fused.items()}
+
+
+@dataclass(frozen=True)
+class RetrievalPool:
+    """Per-query signals retained until the judge succeeds or falls back."""
+
+    positives: list[_MemorySignals]
+    negatives: list[_MemorySignals]
+
+    def rank(
+        self, top_k_pos: int, top_k_neg: int, threshold: float, *, wide: bool
+    ) -> tuple[list[CandidateMemory], list[CandidateMemory]]:
+        def select(rows: list[_MemorySignals], limit: int) -> list[CandidateMemory]:
+            if limit <= 0:
+                return []
+            eligible = [row for row in rows if row.eligible(threshold, wide)]
+            fused = _rrf_scores(eligible) if wide else {}
+            candidates = [
+                CandidateMemory(
+                    entry=row.entry,
+                    gate_relevance=row.relevance,
+                    rank_score=(
+                        0.88 * fused[row.entry.id] + 0.12 * row.quality
+                        if wide
+                        else 0.90 * row.relevance + 0.10 * row.quality
+                    ),
+                )
+                for row in eligible
+            ]
+            candidates.sort(key=lambda c: (c.rank_score, c.entry.score, c.entry.id), reverse=True)
+            return candidates[:limit]
+
+        return select(self.positives, top_k_pos), select(self.negatives, top_k_neg)
 
 
 class DualChannelMemoryBank:
@@ -97,10 +176,7 @@ class DualChannelMemoryBank:
                 END;
                 """
             )
-            cols = {
-                str(r["name"])
-                for r in conn.execute("PRAGMA table_info(memories)").fetchall()
-            }
+            cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(memories)").fetchall()}
             for col_name, col_def in (
                 ("embedding", "TEXT NOT NULL DEFAULT ''"),
                 ("used_success", "INTEGER NOT NULL DEFAULT 0"),
@@ -114,9 +190,7 @@ class DualChannelMemoryBank:
             rows = conn.execute(
                 "SELECT id, embedding FROM memories WHERE embedding != '' ORDER BY id ASC"
             ).fetchall()
-        self._vector_index.load_or_rebuild(
-            [(int(r["id"]), str(r["embedding"])) for r in rows]
-        )
+        self._vector_index.load_or_rebuild([(int(r["id"]), str(r["embedding"])) for r in rows])
 
     def _compute_embedding(self, text: str) -> list[float] | None:
         if self.embedder is None:
@@ -220,71 +294,95 @@ class DualChannelMemoryBank:
             created_at=row["created_at"],
         )
 
-    def _retrieve_channel(
-        self,
-        conn: sqlite3.Connection,
-        channel: Literal["positive", "negative"],
-        query: str,
-        top_k: int,
-        min_relevance: float,
-    ) -> list[tuple[float, MemoryEntry]]:
-        if top_k <= 0:
-            return []
-
-        rows = conn.execute(
-            "SELECT * FROM memories WHERE channel = ?",
-            (channel,),
-        ).fetchall()
-        if not rows:
-            return []
+    def prepare_retrieval(self, query: str) -> RetrievalPool:
+        """Collect all scores once, before truncating either channel or calling the judge."""
+        vector_scores = {}
+        count = self._vector_index.count()
+        if count:
+            vector = self._compute_embedding(query)
+            if vector:
+                # This flat index is shared. A global shortlist can starve either channel.
+                vector_scores = self._vector_index.search(vector, top_k=count)
 
         bm25_scores: dict[int, float] = {}
         fts_query = _safe_fts_query(query)
-        if fts_query:
-            try:
-                fts_rows = conn.execute(
-                    """
-                    SELECT m.id, bm25(memories_fts) AS rank
-                    FROM memories_fts
-                    JOIN memories m ON m.id = memories_fts.rowid
-                    WHERE memories_fts MATCH ? AND m.channel = ?
-                    """,
-                    (fts_query, channel),
-                ).fetchall()
-                for frow in fts_rows:
-                    raw_rank = float(frow["rank"])
-                    bm25_scores[int(frow["id"])] = 1.0 - (1.0 / (1.0 + max(0.0, -raw_rank)))
-            except sqlite3.OperationalError:
-                bm25_scores = {}
-
-        vector_scores: dict[int, float] = {}
-        if self.embedder is not None:
-            q_vec = self._compute_embedding(query)
-            if q_vec:
-                vector_scores = self._vector_index.search(q_vec, top_k=top_k)
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM memories").fetchall()
+            if fts_query:
+                try:
+                    matches = conn.execute(
+                        "SELECT rowid, bm25(memories_fts) FROM memories_fts WHERE memories_fts MATCH ?",
+                        (fts_query,),
+                    )
+                    for key, rank in matches:
+                        bm25_scores[key] = 1.0 - 1.0 / (1.0 + max(0.0, -rank))
+                except sqlite3.OperationalError:
+                    bm25_scores = {}
 
         query_vec = _tokenize_with_bigrams(query)
-        scored: list[tuple[float, float, MemoryEntry]] = []
+        pool = RetrievalPool([], [])
         for row in rows:
             entry = self._row_to_entry(row)
-            bm25 = bm25_scores.get(entry.id, 0.0)
-            if entry.id in vector_scores:
-                sem = max(0.0, vector_scores[entry.id])
-                relevance = (0.70 * sem + 0.30 * bm25) if bm25 > 0.05 else sem
-            else:
-                doc_text = f"{entry.topic} {entry.error_type} {entry.rule_or_pattern}"
-                cos = _cosine_similarity(query_vec, _tokenize_with_bigrams(doc_text))
-                # In tiny DBs FTS5 IDF collapses toward 0; fall back to cosine similarity when bm25 <= 0.05.
-                relevance = (0.60 * bm25 + 0.40 * cos) if bm25 > 0.05 else cos
-            if relevance < min_relevance:
-                continue
-            utility = (entry.used_success + 1.0) / (entry.used_success + entry.used_fail + 2.0)
-            quality_prior = 0.5 * (min(10, max(1, entry.score)) / 10.0) + 0.5 * utility
-            blended = 0.90 * relevance + 0.10 * quality_prior
-            scored.append((blended, relevance, entry))
+            doc = f"{entry.topic} {entry.error_type} {entry.rule_or_pattern}"
+            channel = pool.positives if entry.channel == "positive" else pool.negatives
+            channel.append(
+                _MemorySignals(
+                    entry=entry,
+                    semantic=vector_scores.get(entry.id),
+                    lexical=_cosine_similarity(query_vec, _tokenize_with_bigrams(doc)),
+                    bm25=bm25_scores.get(entry.id, 0.0),
+                )
+            )
+        return pool
 
-        scored.sort(key=lambda item: (item[0], item[2].score, item[2].id), reverse=True)
-        return [(rel, entry) for _, rel, entry in scored[:top_k]]
+    def retrieve_candidates(
+        self,
+        query: str,
+        top_k_pos: int = 5,
+        top_k_neg: int = 5,
+        coarse_min_relevance: float = 0.05,
+        *,
+        wide: bool = True,
+    ) -> tuple[list[CandidateMemory], list[CandidateMemory]]:
+        """Rank both channels without recording hits."""
+        if max(top_k_pos, top_k_neg) <= 0:
+            return [], []
+        return self.prepare_retrieval(query).rank(
+            top_k_pos, top_k_neg, coarse_min_relevance, wide=wide
+        )
+
+    def format_and_commit_retrieval(
+        self,
+        accepted_pos: list[AcceptedMemory],
+        accepted_neg: list[AcceptedMemory],
+        read_only: bool = False,
+    ) -> RetrievedMemories:
+        """Format only accepted rules and count each injected ID once."""
+        sections: list[str] = []
+        if accepted_pos:
+            sections.append("[M+ Positive Reference Patterns]")
+            for idx, (pos, include_code) in enumerate(accepted_pos, start=1):
+                sections.append(f"{idx}. {pos.rule_or_pattern}")
+                if include_code and pos.code_snippet:
+                    sections.append(f"```python\n{pos.code_snippet}\n```")
+        if accepted_neg:
+            sections.append("[M- Known Pitfalls to Avoid]")
+            for idx, (neg, _) in enumerate(accepted_neg, start=1):
+                sections.append(f"{idx}. [{neg.error_type}] {neg.rule_or_pattern}")
+
+        returned_ids = [e.id for e, _ in accepted_pos + accepted_neg]
+        if returned_ids and not read_only:
+            placeholders = ",".join("?" for _ in returned_ids)
+            with self._connect() as conn:
+                conn.execute(
+                    f"UPDATE memories SET hits = hits + 1 WHERE id IN ({placeholders})",
+                    returned_ids,
+                )
+        return RetrievedMemories(
+            positives=[e for e, _ in accepted_pos],
+            negatives=[e for e, _ in accepted_neg],
+            formatted_context="\n".join(sections),
+        )
 
     def retrieve(
         self,
@@ -295,42 +393,12 @@ class DualChannelMemoryBank:
         snippet_min_relevance: float = 0.45,
         read_only: bool = False,
     ) -> RetrievedMemories:
-        """Hybrid retrieve relevant M+/M- entries gated by `min_relevance`."""
-        with self._connect() as conn:
-            pos_pairs = self._retrieve_channel(
-                conn, "positive", query, top_k_pos, min_relevance
-            )
-            neg_pairs = self._retrieve_channel(
-                conn, "negative", query, top_k_neg, min_relevance
-            )
-
-            positives = [e for _, e in pos_pairs]
-            negatives = [e for _, e in neg_pairs]
-            returned_ids = [e.id for e in positives] + [e.id for e in negatives]
-            if returned_ids and not read_only:
-                placeholders = ",".join("?" for _ in returned_ids)
-                conn.execute(
-                    f"UPDATE memories SET hits = hits + 1 WHERE id IN ({placeholders})",
-                    returned_ids,
-                )
-
-        sections: list[str] = []
-        if pos_pairs:
-            sections.append("[M+ Positive Reference Patterns]")
-            for idx, (rel, pos) in enumerate(pos_pairs, start=1):
-                sections.append(f"{idx}. {pos.rule_or_pattern}")
-                if pos.code_snippet and rel >= snippet_min_relevance:
-                    sections.append(f"```python\n{pos.code_snippet}\n```")
-
-        if neg_pairs:
-            sections.append("[M- Known Pitfalls to Avoid]")
-            for idx, (_, neg) in enumerate(neg_pairs, start=1):
-                sections.append(f"{idx}. [{neg.error_type}] {neg.rule_or_pattern}")
-
-        return RetrievedMemories(
-            positives=positives,
-            negatives=negatives,
-            formatted_context="\n".join(sections),
+        """Apply the deterministic thresholds before the final top-k cutoff."""
+        pos, neg = self.retrieve_candidates(query, top_k_pos, top_k_neg, min_relevance, wide=False)
+        return self.format_and_commit_retrieval(
+            [(c.entry, c.gate_relevance >= snippet_min_relevance) for c in pos],
+            [(c.entry, False) for c in neg],
+            read_only=read_only,
         )
 
     def list_entries(

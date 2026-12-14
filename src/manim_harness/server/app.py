@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingRes
 from manim_harness.agent.graph import LiteLLMClient, LLMClient
 from manim_harness.config import load_settings
 from manim_harness.memory.episodic_memory import DualChannelMemoryBank, LiteLLMEmbedder
+from manim_harness.memory.judge import MemoryRelevanceJudge
 from manim_harness.sandbox.docker_runner import DockerSandboxRunner, SandboxConfig
 from manim_harness.server.manager import JobManager, QueueFullError
 from manim_harness.server.models import CreateJobRequest, JobRecord
@@ -42,6 +43,7 @@ def create_app(
     llm_client: LLMClient | None = None,
     vlm_reviewer: VLMVisualReviewer | None = None,
     memory_bank: DualChannelMemoryBank | None = None,
+    memory_judge: MemoryRelevanceJudge | None = None,
     pipeline_fn: Callable[..., dict[str, Any]] | None = None,
     concat_fn: Callable[[list[Path], Path], Path | None] | None = None,
     default_model: str | None = None,
@@ -95,6 +97,11 @@ def create_app(
             embedder=default_embedder,
         )
     )
+    resolved_judge = (
+        memory_judge
+        if memory_judge is not None
+        else (None if llm_client is not None else settings.build_memory_judge(gateway))
+    )
     resolved_model = default_model or settings.llm_model
     manager = JobManager(
         output_base=output_base,
@@ -143,6 +150,8 @@ def create_app(
             "vlm_configured": settings.has_vlm_config() or vlm_reviewer is not None,
             "vlm_model": resolved_vlm.model,
             "memory": resolved_memory.stats(),
+            "memory_judge_enabled": resolved_judge is not None,
+            "memory_judge_model": resolved_judge.model if resolved_judge else None,
             "llm_gateway": gateway.stats(),
         }
 
@@ -163,6 +172,10 @@ def create_app(
                 memory_top_k_pos=settings.memory_top_k_pos,
                 memory_top_k_neg=settings.memory_top_k_neg,
                 memory_min_relevance=settings.memory_min_relevance,
+                memory_judge=resolved_judge,
+                memory_coarse_top_k_pos=settings.memory_coarse_top_k_pos,
+                memory_coarse_top_k_neg=settings.memory_coarse_top_k_neg,
+                memory_coarse_min_relevance=settings.memory_coarse_min_relevance,
                 pipeline_fn=pipeline_fn,
                 concat_fn=concat_fn,
                 retry_policy=settings.build_stage_retry_policy(
@@ -204,6 +217,10 @@ def create_app(
                 memory_top_k_pos=settings.memory_top_k_pos,
                 memory_top_k_neg=settings.memory_top_k_neg,
                 memory_min_relevance=settings.memory_min_relevance,
+                memory_judge=resolved_judge,
+                memory_coarse_top_k_pos=settings.memory_coarse_top_k_pos,
+                memory_coarse_top_k_neg=settings.memory_coarse_top_k_neg,
+                memory_coarse_min_relevance=settings.memory_coarse_min_relevance,
                 pipeline_fn=pipeline_fn,
                 concat_fn=concat_fn,
                 retry_policy=settings.build_stage_retry_policy(

@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 from fastapi.testclient import TestClient
 
 from manim_harness.memory.episodic_memory import DualChannelMemoryBank
+from manim_harness.memory.judge import MemoryRelevanceJudge
 from manim_harness.server.app import create_app
 from manim_harness.server.manager import JobManager
 from manim_harness.server.models import JobRecord
@@ -41,7 +42,10 @@ def test_server_endpoints_and_sse_streaming(tmp_path: Path) -> None:
 
     mem = DualChannelMemoryBank(tmp_path / "studio_mem.db")
 
+    judge = MemoryRelevanceJudge(FakeLLM(), "studio-judge")
+
     def fake_pipeline(**kwargs):
+        assert kwargs["memory_judge"] is judge
         out_dir = kwargs["output_dir"]
         on_event = kwargs.get("on_event")
         if on_event:
@@ -99,6 +103,7 @@ def test_server_endpoints_and_sse_streaming(tmp_path: Path) -> None:
         llm_client=FakeLLM(),
         vlm_reviewer=vlm,
         memory_bank=mem,
+        memory_judge=judge,
         pipeline_fn=fake_pipeline,
         concat_fn=fake_concat,
         default_model="deepseek/deepseek-flash",
@@ -115,6 +120,8 @@ def test_server_endpoints_and_sse_streaming(tmp_path: Path) -> None:
 
     health = client.get("/api/health")
     assert health.status_code == 200
+    assert health.json()["memory_judge_enabled"] is True
+    assert health.json()["memory_judge_model"] == "studio-judge"
     assert health.json()["docker_ok"] is True
     assert health.json()["sandbox_image_ok"] is True
 
@@ -616,3 +623,34 @@ def test_cancel_after_dequeue_does_not_restart_job(tmp_path: Path) -> None:
     finally:
         finish_first.set()
         finish_dequeue.set()
+
+
+def test_create_app_skips_env_judge_when_llm_client_injected(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("MEMORY_JUDGE_ENABLED", "true")
+    monkeypatch.setenv("MEMORY_JUDGE_MODEL", "env-judge")
+    runner = MagicMock()
+    runner.config.image = "manim-harness-sandbox:latest"
+    runner.is_docker_available.return_value = (True, "Docker v27.0.0")
+    runner.image_exists.return_value = True
+    mem = DualChannelMemoryBank(tmp_path / "mem.db")
+
+    app_with_fake_llm = create_app(
+        output_base=tmp_path / "app1",
+        runner=runner,
+        llm_client=FakeLLM(),
+        memory_bank=mem,
+    )
+    h1 = TestClient(app_with_fake_llm).get("/api/health").json()
+    assert h1["memory_judge_enabled"] is False
+    assert h1["memory_judge_model"] is None
+
+    app_default_llm = create_app(
+        output_base=tmp_path / "app2",
+        runner=runner,
+        memory_bank=mem,
+    )
+    h2 = TestClient(app_default_llm).get("/api/health").json()
+    assert h2["memory_judge_enabled"] is True
+    assert h2["memory_judge_model"] == "env-judge"

@@ -6,8 +6,11 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from manim_harness.agent.graph import run_pipeline
+import pytest
+
+from manim_harness.agent.graph import StageRetryPolicy, run_pipeline
 from manim_harness.memory.episodic_memory import DualChannelMemoryBank
+from manim_harness.memory.judge import MemoryRelevanceJudge
 from manim_harness.sandbox.docker_runner import SandboxResult
 from manim_harness.verify.layout_probe import LayoutProbeResult, LayoutViolation
 from manim_harness.verify.vlm_reviewer import VLMReviewResult
@@ -327,3 +330,210 @@ def test_v3_freeze_memory_reads_without_mutating_bank(tmp_path: Path) -> None:
     assert state["memory_saved_pos"] == 0
     assert state["memory_saved_neg"] == 0
     assert bank.stats() == before_stats
+
+
+def test_memory_judge_trace_usage_and_outcomes(tmp_path: Path) -> None:
+    bank = DualChannelMemoryBank(tmp_path / "mem.db")
+    keep = bank.add_positive("Gradient descent", "Bind a moving label", "tracker = ValueTracker()")
+    drop = bank.add_positive("Gradient descent", "Display the static formula")
+    raw = json.dumps(
+        {
+            "decisions": [
+                {"id": keep, "verdict": "use_rule_only", "reason": "动态标签"},
+                {"id": drop, "verdict": "drop", "reason": "静态公式"},
+            ]
+        }
+    )
+    judge_client = FakeLLMClient([(raw, 17, 9)])
+    writer = FakeLLMClient([(CLEAN_CODE, 80, 30), ("{}", 7, 3)])
+    runner = MagicMock()
+    runner.run.return_value = SandboxResult(
+        success=True,
+        exit_code=0,
+        video_path=tmp_path / "DemoScene.mp4",
+        duration_seconds=1,
+    )
+    state = run_pipeline(
+        prompt="Animate gradient descent",
+        output_dir=tmp_path,
+        runner=runner,
+        llm_client=writer,
+        memory_bank=bank,
+        memory_judge=MemoryRelevanceJudge(judge_client, "tiny"),
+        enable_layout_probe=False,
+        enable_vlm_review=False,
+        save_io=True,
+    )
+    assert state["status"] == "succeeded"
+    assert state["memory_judge_status"] == "applied"
+    assert state["retrieved_memory_ids"] == [keep]
+    assert len(judge_client.calls) == 1 and len(writer.calls) == 2
+    user_message = writer.calls[0][1]["content"]
+    assert "Bind a moving label" in user_message
+    assert "tracker =" not in user_message and "static formula" not in user_message
+    assert state["total_prompt_tokens"] == 104
+    assert state["total_completion_tokens"] == 42
+    entries = {e.id: e for e in bank.list_entries()}
+    assert (entries[keep].hits, entries[keep].used_success) == (1, 1)
+    assert (entries[drop].hits, entries[drop].used_success) == (0, 0)
+    step = json.loads((tmp_path / "trajectory.json").read_text())["steps"][0]
+    assert step["stage"] == "memory_retrieve"
+    assert (step["prompt_tokens"], step["completion_tokens"]) == (17, 9)
+    assert step["detail"]["memory_judge_status"] == "applied"
+    assert {d["id"] for d in step["detail"]["memory_judge_decisions"]} == {keep, drop}
+    assert step["io_path"] == "io/step_001_memory_retrieve.json"
+    assert json.loads((tmp_path / step["io_path"]).read_text())["raw_response"] == raw
+
+
+def test_memory_judge_frozen_fallback_keeps_usage(tmp_path: Path) -> None:
+    bank = DualChannelMemoryBank(tmp_path / "mem.db")
+    key = bank.add_positive("Bubble sort", "Bubble sort swaps", "cell = Square()")
+    runner = MagicMock()
+    runner.run.return_value = SandboxResult(
+        success=True,
+        exit_code=0,
+        video_path=tmp_path / "DemoScene.mp4",
+        duration_seconds=1,
+    )
+    state = run_pipeline(
+        prompt="Bubble sort swaps",
+        output_dir=tmp_path,
+        runner=runner,
+        llm_client=FakeLLMClient([(CLEAN_CODE, 80, 30)]),
+        memory_bank=bank,
+        memory_judge=MemoryRelevanceJudge(FakeLLMClient([("not JSON", 13, 5)]), "tiny"),
+        enable_layout_probe=False,
+        enable_vlm_review=False,
+        freeze_memory=True,
+    )
+    assert state["status"] == "succeeded" and state["memory_judge_status"] == "fallback"
+    assert state["retrieved_memory_ids"] == [key]
+    assert "cell = Square()" in state["retrieved_memory_context"]
+    assert (state["total_prompt_tokens"], state["total_completion_tokens"]) == (93, 35)
+    step = state["trace_steps"][0]
+    assert step["outcome"] == "fallback" and step["detail"]["fallback_reason"]
+    assert step["io_path"] is None
+    assert bank.stats()["total_hits"] == 0
+    assert bank.list_entries()[0].used_success == 0
+
+
+def test_judge_timeout_reuses_full_query_without_second_embedding(tmp_path: Path) -> None:
+    query = "moving curve tracking slope"
+    embed = MagicMock(
+        side_effect=lambda text: (
+            [1.0, 0.0] if text == query or text.startswith("spring") else [0.1, 0.995]
+        )
+    )
+    bank = DualChannelMemoryBank(tmp_path / "mem.db", embedder=embed)
+    key = bank.add_positive("spring", "Use ValueTracker", "value = ValueTracker()")
+    for i in range(5):
+        bank.add_positive(f"curve {i}", "Use thin lines for improved contrast on many labels")
+    expected = bank.retrieve(query, read_only=True)
+    assert [entry.id for entry in expected.positives] == [key]
+    embed.reset_mock()
+    client = MagicMock()
+    client.complete.side_effect = TimeoutError("timeout")
+    runner = MagicMock()
+    runner.run.return_value = SandboxResult(
+        success=True,
+        exit_code=0,
+        video_path=tmp_path / "DemoScene.mp4",
+        duration_seconds=1,
+    )
+    state = run_pipeline(
+        prompt=query,
+        output_dir=tmp_path,
+        runner=runner,
+        llm_client=FakeLLMClient([(CLEAN_CODE, 80, 30)]),
+        memory_bank=bank,
+        memory_judge=MemoryRelevanceJudge(client, "tiny"),
+        enable_layout_probe=False,
+        enable_vlm_review=False,
+        freeze_memory=True,
+    )
+    embed.assert_called_once_with(query)
+    submitted = json.loads(client.complete.call_args.args[0][1]["content"])["candidates"]
+    assert len(submitted) == 5 and key not in {item["id"] for item in submitted}
+    assert state["memory_judge_status"] == "fallback"
+    assert state["retrieved_memory_ids"] == [key]
+    assert state["retrieved_memory_context"] == expected.formatted_context
+    assert bank.stats()["total_hits"] == 0
+    decisions = state["trace_steps"][0]["detail"]["memory_judge_decisions"]
+    assert [d["id"] for d in decisions if d["verdict"] != "drop"] == [key]
+
+
+@pytest.mark.parametrize(
+    ("limit", "raw", "judge_status"),
+    [
+        (20, '{"decisions":[{"id":1,"verdict":"use_with_code"}]}', "applied"),
+        (25, "not json", "fallback"),
+        (0, "", "disabled"),
+    ],
+)
+def test_judge_fuse_stops_before_hit_commit_and_first_generation(
+    tmp_path: Path, limit: int, raw: str, judge_status: str
+) -> None:
+    bank = DualChannelMemoryBank(tmp_path / "mem.db")
+    bank.add_positive("orbit", "orbit", "Dot()")
+    judge = FakeLLMClient([(raw, 18, 7)])
+    writer = FakeLLMClient([])
+    runner = MagicMock()
+    state = run_pipeline(
+        prompt="orbit",
+        output_dir=tmp_path,
+        runner=runner,
+        llm_client=writer,
+        memory_bank=bank,
+        memory_judge=MemoryRelevanceJudge(judge, "tiny"),
+        retry_policy=StageRetryPolicy(max_total_tokens=limit),
+    )
+    used = 25 if limit else 0
+    assert len(judge.calls) == (1 if limit else 0)
+    assert not writer.calls
+    runner.run.assert_not_called()
+    assert state["attempt"] == 0 and state["status"] == "failed_max_retries"
+    assert state["budget_exhausted_reason"] == f"token_budget_exceeded ({used}/{limit})"
+    assert state["total_prompt_tokens"] + state["total_completion_tokens"] == used
+    assert state["memory_judge_status"] == judge_status
+    assert state["retrieved_memory_ids"] == [] and not state["retrieved_memory_context"]
+    entry = bank.list_entries()[0]
+    assert (entry.hits, entry.used_fail, entry.used_success) == (0, 0, 0)
+    trajectory = json.loads((tmp_path / "trajectory.json").read_text())
+    assert [step["stage"] for step in trajectory["steps"]] == ["memory_retrieve"]
+    assert trajectory["attribution"]["terminal_failure_category"] == "token_budget_exceeded"
+
+
+@pytest.mark.parametrize("review", [True, False])
+def test_writer_uses_remaining_budget_without_extra_model_calls(
+    tmp_path: Path, review: bool
+) -> None:
+    bank = DualChannelMemoryBank(tmp_path / "mem.db")
+    bank.add_positive("orbit", "orbit")
+    judge = FakeLLMClient([('{"decisions":[{"id":1,"verdict":"use_rule_only"}]}', 18, 7)])
+    writer = FakeLLMClient([(CLEAN_CODE, 10, 5)])
+    runner = MagicMock()
+    runner.run.return_value = SandboxResult(
+        success=True,
+        exit_code=0,
+        video_path=tmp_path / "DemoScene.mp4",
+        duration_seconds=1,
+    )
+    reviewer = MagicMock()
+    state = run_pipeline(
+        prompt="orbit",
+        output_dir=tmp_path,
+        runner=runner,
+        llm_client=writer,
+        memory_bank=bank,
+        enable_layout_probe=False,
+        enable_vlm_review=review,
+        vlm_reviewer=reviewer,
+        memory_judge=MemoryRelevanceJudge(judge, "tiny"),
+        retry_policy=StageRetryPolicy(max_total_tokens=40),
+    )
+    assert len(writer.calls) == 1
+    assert bank.stats()["total_hits"] == 1
+    reviewer.review.assert_not_called()
+    assert state["status"] == ("failed_max_retries" if review else "succeeded")
+    assert state["trace_steps"][-1]["stage"] == "distill_memory"
+    assert state["trace_steps"][-1]["outcome"] == "skip"

@@ -24,6 +24,7 @@ _NON_CONTRACT_CONFIG_KEYS = frozenset(
         "gateway_chat_policy",
         "gateway_vision_policy",
         "gateway_embedding_policy",
+        "memory_judge_timeout",
     }
 )
 

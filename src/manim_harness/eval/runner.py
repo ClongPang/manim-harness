@@ -42,6 +42,7 @@ from manim_harness.eval.reporting import (
 )
 from manim_harness.eval.run_meta import make_run_meta, prepare_run_dir
 from manim_harness.memory.episodic_memory import DualChannelMemoryBank
+from manim_harness.memory.judge import MemoryRelevanceJudge
 from manim_harness.sandbox.docker_runner import DockerSandboxRunner
 from manim_harness.verify.vlm_reviewer import VLMVisualReviewer
 
@@ -309,8 +310,20 @@ def run_benchmark(
     allow_code_drift: bool = False,
     config_snapshot: dict[str, Any] | None = None,
     gateway: Any = None,
+    memory_judge: MemoryRelevanceJudge | None = None,
+    memory_coarse_top_k_pos: int = 5,
+    memory_coarse_top_k_neg: int = 5,
+    memory_coarse_min_relevance: float = 0.05,
 ) -> EvalSummary:
     """Execute a list of benchmark tasks and write summary.json and report.md."""
+    judge_kwargs = {}
+    if enable_memory and memory_judge is not None:
+        judge_kwargs = {
+            "memory_judge": memory_judge,
+            "memory_coarse_top_k_pos": memory_coarse_top_k_pos,
+            "memory_coarse_top_k_neg": memory_coarse_top_k_neg,
+            "memory_coarse_min_relevance": memory_coarse_min_relevance,
+        }
     effective_config = config_snapshot or {
         "enable_precheck": enable_precheck,
         "enable_layout_probe": enable_layout_probe,
@@ -330,6 +343,15 @@ def run_benchmark(
         "llm_temperature": getattr(llm_client, "temperature", None),
         "embedding_model": getattr(getattr(memory_bank, "embedder", None), "model", None),
         "retry_policy": retry_policy.__dict__ if retry_policy else None,
+    }
+    effective_config = {
+        **effective_config,
+        "memory_judge_enabled": bool(judge_kwargs),
+        "memory_judge_model": memory_judge.model if judge_kwargs else None,
+        "memory_judge_prompt_hash": memory_judge.prompt_hash if judge_kwargs else None,
+        "memory_coarse_top_k_pos": memory_coarse_top_k_pos if judge_kwargs else None,
+        "memory_coarse_top_k_neg": memory_coarse_top_k_neg if judge_kwargs else None,
+        "memory_coarse_min_relevance": memory_coarse_min_relevance if judge_kwargs else None,
     }
     meta = make_run_meta(
         tasks=tasks,
@@ -411,6 +433,7 @@ def run_benchmark(
                     enable_layout_probe=enable_layout_probe,
                     enable_vlm_review=enable_vlm_review,
                     enable_memory=enable_memory,
+                    **judge_kwargs,
                 )
             else:
                 state = run_pipeline(
@@ -429,6 +452,7 @@ def run_benchmark(
                     memory_top_k_pos=memory_top_k_pos,
                     memory_top_k_neg=memory_top_k_neg,
                     memory_min_relevance=memory_min_relevance,
+                    **judge_kwargs,
                     freeze_memory=freeze_memory,
                     retry_policy=retry_policy,
                     task_id=task.id,

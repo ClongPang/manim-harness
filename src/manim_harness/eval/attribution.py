@@ -13,6 +13,7 @@ class FailureCategory(StrEnum):
     LAYOUT_OVERLAP = "layout_overlap"
     DURATION_OVERFLOW = "duration_overflow"
     VLM_REJECT = "vlm_reject"
+    TOKEN_BUDGET_EXCEEDED = "token_budget_exceeded"
     INFRA_OR_LLM = "infra_or_llm"
     CANCELLED = "cancelled"
     UNKNOWN = "unknown"

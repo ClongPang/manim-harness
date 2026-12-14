@@ -27,6 +27,7 @@ from manim_harness.memory.episodic_memory import (
     DualChannelMemoryBank,
     distill_lessons_with_llm,
 )
+from manim_harness.memory.judge import MemoryRelevanceJudge
 from manim_harness.precheck.ast_checker import ManimASTPrechecker
 from manim_harness.sandbox.docker_runner import DockerSandboxRunner
 from manim_harness.verify.vlm_reviewer import VLMVisualReviewer
@@ -43,6 +44,9 @@ class GraphRuntimeConfig:
     memory_top_k_pos: int = 2
     memory_top_k_neg: int = 3
     memory_min_relevance: float = 0.25
+    memory_coarse_top_k_pos: int = 5
+    memory_coarse_top_k_neg: int = 5
+    memory_coarse_min_relevance: float = 0.05
     freeze_memory: bool = False
     cancel_event: threading.Event | None = None
     retry_policy: StageRetryPolicy | None = None
@@ -61,6 +65,15 @@ def _backup_best_video(video_path: Path, output_dir: Path) -> str | None:
     return str(dest)
 
 
+def _budget_failure(reason: str) -> dict[str, Any]:
+    return {
+        "status": "failed_max_retries",
+        "budget_exhausted_reason": reason,
+        "last_error": reason,
+        "_budget_blocked": True,
+    }
+
+
 class HarnessNodeSet:
     """Encapsulates all LangGraph node handlers with explicit injected dependencies."""
 
@@ -73,12 +86,14 @@ class HarnessNodeSet:
         vlm_reviewer: VLMVisualReviewer,
         memory_bank: DualChannelMemoryBank | None,
         config: GraphRuntimeConfig,
+        memory_judge: MemoryRelevanceJudge | None = None,
     ) -> None:
         self.runner = runner
         self.llm_client = llm_client
         self.prechecker = prechecker
         self.vlm_reviewer = vlm_reviewer
         self.memory_bank = memory_bank
+        self.memory_judge = memory_judge
         self.config = config
 
     def _resolve_policy(self, state: HarnessState) -> StageRetryPolicy:
@@ -115,21 +130,68 @@ class HarnessNodeSet:
 
     def retrieve_memory(self, state: HarnessState) -> dict[str, Any]:
         """Retrieve relevant positive/negative episodic memories for the prompt."""
-        if not state.get("enable_memory", self.config.enable_memory) or self.memory_bank is None:
-            return {
-                "retrieved_memory_context": "",
-                "memory_pos_hits": 0,
-                "memory_neg_hits": 0,
-            }
+        cfg = self.config
+        policy = self._resolve_policy(state)
+        prompt_tokens = state.get("total_prompt_tokens", 0)
+        completion_tokens = state.get("total_completion_tokens", 0)
+        details: dict[str, Any] = {
+            "memory_judge_status": "disabled",
+            "retrieved_memory_context": "",
+            "retrieved_memory_ids": [],
+            "memory_pos_hits": 0,
+            "memory_neg_hits": 0,
+        }
+        reason = policy.token_budget_reason(prompt_tokens + completion_tokens)
+        if reason:
+            return {**details, **_budget_failure(reason)}
+        if not state.get("enable_memory", cfg.enable_memory) or self.memory_bank is None:
+            return details
 
-        retrieved = self.memory_bank.retrieve(
-            state["prompt"],
-            top_k_pos=self.config.memory_top_k_pos,
-            top_k_neg=self.config.memory_top_k_neg,
-            min_relevance=self.config.memory_min_relevance,
-            read_only=self.config.freeze_memory,
-        )
+        if self.memory_judge is None:
+            retrieved = self.memory_bank.retrieve(
+                state["prompt"],
+                top_k_pos=cfg.memory_top_k_pos,
+                top_k_neg=cfg.memory_top_k_neg,
+                min_relevance=cfg.memory_min_relevance,
+                read_only=cfg.freeze_memory,
+            )
+        else:
+            pool = self.memory_bank.prepare_retrieval(state["prompt"])
+            pos, neg = pool.rank(
+                cfg.memory_coarse_top_k_pos,
+                cfg.memory_coarse_top_k_neg,
+                cfg.memory_coarse_min_relevance,
+                wide=True,
+            )
+            result = self.memory_judge.filter_candidates(
+                state["prompt"],
+                pos,
+                neg,
+                cfg.memory_top_k_pos,
+                cfg.memory_top_k_neg,
+                fallback_candidates=lambda: pool.rank(
+                    cfg.memory_top_k_pos, cfg.memory_top_k_neg, cfg.memory_min_relevance, wide=False
+                ),
+            )
+            prompt_tokens += result.prompt_tokens
+            completion_tokens += result.completion_tokens
+            details.update(
+                memory_judge_status=result.status,
+                memory_judge_decisions=[d.model_dump() for d in result.decisions],
+                fallback_reason=result.fallback_reason,
+                total_prompt_tokens=prompt_tokens,
+                total_completion_tokens=completion_tokens,
+                _io_payload=result.io_payload if cfg.save_io else None,
+            )
+            # No generation means no injected memories, hits or utility feedback.
+            reason = policy.token_budget_reason(prompt_tokens + completion_tokens)
+            if reason:
+                return {**details, **_budget_failure(reason)}
+            retrieved = self.memory_bank.format_and_commit_retrieval(
+                result.accepted_pos, result.accepted_neg, read_only=cfg.freeze_memory
+            )
         return {
+            **details,
             "retrieved_memory_context": retrieved.formatted_context,
             "retrieved_memory_ids": (
                 [e.id for e in retrieved.positives] + [e.id for e in retrieved.negatives]
@@ -483,6 +545,11 @@ class HarnessNodeSet:
 
     def vlm_review(self, state: HarnessState) -> dict[str, Any]:
         """Extract settled keyframes and evaluate visual quality via VLM."""
+        reason = self._resolve_policy(state).token_budget_reason(
+            state.get("total_prompt_tokens", 0) + state.get("total_completion_tokens", 0)
+        )
+        if reason:
+            return {**_budget_failure(reason), "vlm_passed": False, "visual_status": "ungraded"}
         video_path_str = state.get("video_path")
         if not video_path_str:
             return {
@@ -631,6 +698,11 @@ class HarnessNodeSet:
                 used_ids,
                 succeeded=(state["status"] == "succeeded"),
             )
+
+        if self._resolve_policy(state).token_budget_reason(
+            state.get("total_prompt_tokens", 0) + state.get("total_completion_tokens", 0)
+        ):
+            return {"memory_saved_pos": 0, "memory_saved_neg": 0, "_distill_skipped": True}
 
         positives, negatives, p_toks, c_toks = distill_lessons_with_llm(
             llm_client=self.llm_client,

@@ -52,6 +52,12 @@ class StageRetryPolicy:
             "duration": self.duration_max_retries,
         }[stage]
 
+    def token_budget_reason(self, total_tokens: int) -> str:
+        """Check the run budget before starting another model request."""
+        if self.max_total_tokens is not None and total_tokens >= self.max_total_tokens:
+            return f"token_budget_exceeded ({total_tokens}/{self.max_total_tokens})"
+        return ""
+
     def can_retry(
         self,
         *,
@@ -61,8 +67,9 @@ class StageRetryPolicy:
         total_tokens: int = 0,
     ) -> tuple[bool, str]:
         """Evaluate L3 token/attempt fuses and L2 stage budget; return (allowed, reason)."""
-        if self.max_total_tokens is not None and total_tokens >= self.max_total_tokens:
-            return False, f"token_budget_exceeded ({total_tokens}/{self.max_total_tokens})"
+        reason = self.token_budget_reason(total_tokens)
+        if reason:
+            return False, reason
 
         limit = self.stage_limit(stage)
         if limit is not None and stage_failures > limit:

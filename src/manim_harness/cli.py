@@ -282,6 +282,12 @@ def run(
         "--memory/--no-memory",
         help="Enable dual-channel M+/M- episodic memory retrieval and distillation (V3).",
     ),
+    memory_judge: bool | None = typer.Option(
+        None,
+        "--memory-judge/--no-memory-judge",
+        help="Filter retrieved memories with a batch LLM judge.",
+    ),
+    save_io: bool = typer.Option(False, "--save-io"),
     narration: bool = typer.Option(
         False,
         "--narration/--no-narration",
@@ -290,6 +296,11 @@ def run(
     voice: str | None = typer.Option(
         None,
         help="Edge TTS voice name (defaults to auto-detect ZH/EN, e.g. zh-CN-XiaoxiaoNeural).",
+    ),
+    resume_dir: Path | None = typer.Option(
+        None,
+        "--resume-dir",
+        help="Resume an interrupted single-scene run from its saved SQLite checkpoint.",
     ),
 ) -> None:
     """Run the LangGraph self-healing pipeline for a single prompt."""
@@ -301,11 +312,21 @@ def run(
     vlm_reviewer = _make_vlm_reviewer(gateway=gateway)
     memory_bank = _make_memory_bank(gateway=gateway) if memory else None
 
+    judge = settings.build_memory_judge(gateway, enabled=memory_judge) if memory else None
     chosen_model = model or default_model
     retries = max_retries or settings.max_retries
-    run_dir = out / f"run_{uuid.uuid4().hex[:8]}"
+    resume_flag = resume_dir is not None
+    if resume_dir is not None:
+        if not resume_dir.is_dir():
+            raise typer.BadParameter(f"Resume directory does not exist: {resume_dir}")
+        run_dir = resume_dir
+    else:
+        run_dir = out / f"run_{uuid.uuid4().hex[:8]}"
 
-    console.print(f"[bold]Running full pipeline[/bold] model={chosen_model} max_retries={retries}")
+    console.print(
+        f"[bold]{'Resuming' if resume_flag else 'Running'} full pipeline[/bold] "
+        f"model={chosen_model} max_retries={retries}"
+    )
     console.print(f"[dim]Output directory:[/dim] {run_dir}")
 
     final_state = run_pipeline(
@@ -324,10 +345,17 @@ def run(
         memory_top_k_pos=settings.memory_top_k_pos,
         memory_top_k_neg=settings.memory_top_k_neg,
         memory_min_relevance=settings.memory_min_relevance,
+        memory_judge=judge,
+        memory_coarse_top_k_pos=settings.memory_coarse_top_k_pos,
+        memory_coarse_top_k_neg=settings.memory_coarse_top_k_neg,
+        memory_coarse_min_relevance=settings.memory_coarse_min_relevance,
+        save_io=save_io,
         enable_narration=narration,
         tts_voice=voice,
         retry_policy=settings.build_stage_retry_policy(max_retries_override=retries),
         narration_sync_config=settings.build_narration_sync_config(),
+        checkpoint_db=run_dir / "checkpoints.db",
+        resume=resume_flag,
     )
 
     summary = Table(title="Pipeline Summary")
@@ -393,6 +421,11 @@ def eval_cmd(
     layout_probe: bool = typer.Option(True, "--layout-probe/--no-layout-probe"),
     vlm: bool = typer.Option(True, "--vlm/--no-vlm"),
     memory: bool = typer.Option(True, "--memory/--no-memory"),
+    memory_judge: bool | None = typer.Option(
+        None,
+        "--memory-judge/--no-memory-judge",
+        help="Filter retrieved memories with a batch LLM judge.",
+    ),
     fresh_memory: bool = typer.Option(False, "--fresh-memory"),
     memory_db: Path | None = typer.Option(None, "--memory-db"),
     freeze_memory: bool = typer.Option(False, "--freeze-memory/--no-freeze-memory"),
@@ -430,6 +463,7 @@ def eval_cmd(
     bank = _make_memory_bank(memory_db, gateway=gateway) if memory else None
     if fresh_memory and bank is not None:
         bank.clear()
+    judge = settings.build_memory_judge(gateway, enabled=memory_judge) if memory else None
     chosen_model = model or default_model
     retries = max_retries or settings.max_retries
     policy = settings.build_stage_retry_policy(max_retries_override=retries)
@@ -462,6 +496,7 @@ def eval_cmd(
         "memory_top_k_pos": settings.memory_top_k_pos,
         "memory_top_k_neg": settings.memory_top_k_neg,
         "memory_min_relevance": settings.memory_min_relevance,
+        "memory_judge_timeout": settings.memory_judge_timeout if judge else None,
         "freeze_memory": freeze_memory,
         "fresh_memory": fresh_memory,
         "save_io": save_io,
@@ -483,6 +518,10 @@ def eval_cmd(
             memory_top_k_pos=settings.memory_top_k_pos,
             memory_top_k_neg=settings.memory_top_k_neg,
             memory_min_relevance=settings.memory_min_relevance,
+            memory_judge=judge,
+            memory_coarse_top_k_pos=settings.memory_coarse_top_k_pos,
+            memory_coarse_top_k_neg=settings.memory_coarse_top_k_neg,
+            memory_coarse_min_relevance=settings.memory_coarse_min_relevance,
             run_id=run_name,
             resume=resume,
             freeze_memory=freeze_memory,
@@ -514,13 +553,9 @@ def serve_cmd(
 
     load_dotenv()
     runner, default_model = _make_runner()
-    vlm_reviewer = _make_vlm_reviewer()
-    memory_bank = _make_memory_bank()
     fastapi_app = create_app(
         output_base=out,
         runner=runner,
-        vlm_reviewer=vlm_reviewer,
-        memory_bank=memory_bank,
         default_model=default_model,
     )
     console.print(f"[bold green]manim-harness Studio running at[/bold green] http://{host}:{port}")

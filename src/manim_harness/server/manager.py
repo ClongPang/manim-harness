@@ -15,6 +15,7 @@ from typing import Any
 from manim_harness.agent.graph import LLMClient, StageRetryPolicy
 from manim_harness.audio.timeline import NarrationSyncConfig
 from manim_harness.memory.episodic_memory import DualChannelMemoryBank
+from manim_harness.memory.judge import MemoryRelevanceJudge
 from manim_harness.pipeline.multi_scene import run_multi_scene
 from manim_harness.sandbox.docker_runner import DockerSandboxRunner
 from manim_harness.server.models import TERMINAL_STATUSES, CreateJobRequest, JobRecord
@@ -230,6 +231,10 @@ class JobManager:
         memory_top_k_pos: int,
         memory_top_k_neg: int,
         memory_min_relevance: float,
+        memory_judge: MemoryRelevanceJudge | None = None,
+        memory_coarse_top_k_pos: int = 5,
+        memory_coarse_top_k_neg: int = 5,
+        memory_coarse_min_relevance: float = 0.05,
         pipeline_fn: Callable[..., dict[str, Any]] | None = None,
         concat_fn: Callable[[list[Path], Path], Path | None] | None = None,
         retry_policy: StageRetryPolicy | None = None,
@@ -292,6 +297,10 @@ class JobManager:
                     memory_top_k_pos=memory_top_k_pos,
                     memory_top_k_neg=memory_top_k_neg,
                     memory_min_relevance=memory_min_relevance,
+                    memory_judge=memory_judge,
+                    memory_coarse_top_k_pos=memory_coarse_top_k_pos,
+                    memory_coarse_top_k_neg=memory_coarse_top_k_neg,
+                    memory_coarse_min_relevance=memory_coarse_min_relevance,
                     on_event=lambda ev: self.publish(job_id, ev),
                     pipeline_fn=pipeline_fn,
                     concat_fn=concat_fn,

@@ -157,7 +157,7 @@ def extract_lessons_from_trace(
     return positives, negatives
 
 
-def _parse_distill_json(raw_text: str) -> dict[str, Any] | None:
+def parse_json_object(raw_text: str) -> dict[str, Any] | None:
     text = raw_text.strip()
     if text.startswith("```"):
         lines = text.splitlines()
@@ -224,7 +224,7 @@ def distill_lessons_with_llm(
         pos, neg = extract_lessons_from_trace(prompt, history, final_code, final_vlm_score, status)
         return pos, neg, 0, 0
 
-    parsed = _parse_distill_json(raw_text)
+    parsed = parse_json_object(raw_text)
     if not parsed or not str(parsed.get("positive_pattern", "") or "").strip():
         pos, neg = extract_lessons_from_trace(prompt, history, final_code, final_vlm_score, status)
         return pos, neg, p_toks, c_toks

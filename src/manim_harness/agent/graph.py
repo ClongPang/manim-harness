@@ -16,6 +16,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
+from manim_harness.agent.checkpoint import SQLiteCheckpointSaver
 from manim_harness.agent.llm_client import LiteLLMClient, LLMClient
 from manim_harness.agent.nodes import (
     GraphRuntimeConfig,
@@ -52,6 +53,7 @@ from manim_harness.audio.tts import (
 )
 from manim_harness.llm.gateway import gateway_call_context
 from manim_harness.memory.episodic_memory import DualChannelMemoryBank
+from manim_harness.memory.judge import MemoryRelevanceJudge
 from manim_harness.precheck.ast_checker import ManimASTPrechecker
 from manim_harness.sandbox.docker_runner import DockerSandboxRunner
 from manim_harness.verify.vlm_reviewer import VLMVisualReviewer
@@ -81,6 +83,10 @@ def build_graph(
     scene_id: str | None = None,
     save_io: bool = False,
     active_tracker: ActiveStepTracker | None = None,
+    memory_judge: MemoryRelevanceJudge | None = None,
+    memory_coarse_top_k_pos: int = 5,
+    memory_coarse_top_k_neg: int = 5,
+    memory_coarse_min_relevance: float = 0.05,
 ):
     """Compile the LangGraph self-healing state machine."""
     config = GraphRuntimeConfig(
@@ -91,6 +97,9 @@ def build_graph(
         memory_top_k_pos=memory_top_k_pos,
         memory_top_k_neg=memory_top_k_neg,
         memory_min_relevance=memory_min_relevance,
+        memory_coarse_top_k_pos=memory_coarse_top_k_pos,
+        memory_coarse_top_k_neg=memory_coarse_top_k_neg,
+        memory_coarse_min_relevance=memory_coarse_min_relevance,
         freeze_memory=freeze_memory,
         cancel_event=cancel_event,
         retry_policy=retry_policy,
@@ -105,6 +114,7 @@ def build_graph(
         prechecker=prechecker or ManimASTPrechecker(),
         vlm_reviewer=vlm_reviewer or VLMVisualReviewer(),
         memory_bank=memory_bank,
+        memory_judge=memory_judge,
         config=config,
     )
 
@@ -150,7 +160,9 @@ def build_graph(
             status = out.get("status", state.get("status", ""))
             outcome = "pass"
             category = None
-            if stage == "precheck" and not out.get("precheck_passed", True):
+            if out.pop("_budget_blocked", False):
+                outcome, category = "fail", "token_budget_exceeded"
+            elif stage == "precheck" and not out.get("precheck_passed", True):
                 outcome, category = "fail", "ast_precheck"
             elif stage == "precheck" and out.get("precheck_warnings"):
                 outcome = "warn"
@@ -169,7 +181,11 @@ def build_graph(
                 (stage == "memory_retrieve" and not state.get("enable_memory"))
                 or (
                     stage == "distill_memory"
-                    and (config.freeze_memory or not state.get("enable_memory"))
+                    and (
+                        out.pop("_distill_skipped", False)
+                        or config.freeze_memory
+                        or not state.get("enable_memory")
+                    )
                 )
                 or (stage == "precheck" and not state.get("enable_precheck"))
             ):
@@ -208,6 +224,14 @@ def build_graph(
                     "error": out.get("last_error", ""),
                 },
             )
+            if stage == "memory_retrieve":
+                step.detail.update(
+                    memory_judge_status=out["memory_judge_status"],
+                    memory_judge_decisions=out.pop("memory_judge_decisions", []),
+                    fallback_reason=out.pop("fallback_reason", ""),
+                )
+                if out["memory_judge_status"] == "fallback" and step.outcome != "fail":
+                    step.outcome = "fallback"
             if stage in {"generate", "fix"}:
                 step.code_snapshot_path = save_attempt_code(
                     Path(state["output_dir"]), attempt, out.get("current_code", "")
@@ -282,7 +306,11 @@ def build_graph(
         builder.add_node(name, instrument(stage, fn))
 
     builder.add_edge(START, "retrieve_memory")
-    builder.add_edge("retrieve_memory", "generate")
+    builder.add_conditional_edges(
+        "retrieve_memory",
+        lambda state: END if state.get("budget_exhausted_reason") else "generate",
+        [END, "generate"],
+    )
     builder.add_edge("generate", "precheck")
     builder.add_conditional_edges(
         "precheck",
@@ -425,10 +453,49 @@ def run_pipeline(
     save_io: bool = False,
     code_identity: str | None = None,
     eval_rubric: str = "",
+    memory_judge: MemoryRelevanceJudge | None = None,
+    memory_coarse_top_k_pos: int = 5,
+    memory_coarse_top_k_neg: int = 5,
+    memory_coarse_min_relevance: float = 0.05,
+    checkpoint_db: Path | None = None,
+    resume: bool = False,
 ) -> dict[str, Any]:
     """Run the LangGraph self-healing loop and persist scene.py and trace.json."""
     output_dir.mkdir(parents=True, exist_ok=True)
     client = llm_client or LiteLLMClient()
+
+    resolved_checkpoint_db: Path | None = (
+        checkpoint_db
+        if checkpoint_db is not None
+        else (output_dir / "checkpoints.db" if resume else None)
+    )
+    checkpointer: SQLiteCheckpointSaver | None = (
+        SQLiteCheckpointSaver(resolved_checkpoint_db)
+        if resolved_checkpoint_db is not None
+        else None
+    )
+    thread_file = output_dir / ".checkpoint_thread_id"
+    if resume:
+        if thread_id:
+            effective_thread_id = thread_id
+        elif thread_file.is_file():
+            effective_thread_id = thread_file.read_text(encoding="utf-8").strip()
+        else:
+            raise ValueError(
+                f"Cannot resume run in {output_dir}: missing {thread_file.name} and no thread_id provided."
+            )
+        if (
+            not effective_thread_id
+            or checkpointer is None
+            or not checkpointer.has_checkpoint(effective_thread_id)
+        ):
+            raise ValueError(
+                f"Cannot resume run in {output_dir}: no checkpoint found for thread_id={effective_thread_id!r}."
+            )
+    else:
+        effective_thread_id = thread_id or uuid.uuid4().hex
+        if resolved_checkpoint_db is not None:
+            thread_file.write_text(effective_thread_id, encoding="utf-8")
 
     sync_cfg = narration_sync_config or NarrationSyncConfig()
     use_beat_timeline = sync_cfg.sync_mode == "beat_timeline"
@@ -438,41 +505,51 @@ def run_pipeline(
     nar_p_toks = 0
     nar_c_toks = 0
     if enable_narration:
-        voice_hint = resolve_tts_voice(prompt, voice=tts_voice)
-        if on_event is not None:
-            on_event({"type": "narration_started", "voice": voice_hint})
-        if narration_builder is not None:
-            narration_plan = narration_builder(
-                prompt=prompt,
-                output_dir=output_dir,
-                llm_client=client,
-                model=model,
-                voice=tts_voice,
+        nar_json_path = output_dir / "narration.json"
+        if resume and nar_json_path.is_file():
+            narration_plan = NarrationPlan.model_validate_json(
+                nar_json_path.read_text(encoding="utf-8")
             )
-        else:
-            narration_plan = build_narration_plan(
-                prompt=prompt,
-                output_dir=output_dir,
-                llm_client=client,
-                model=model,
-                voice=tts_voice,
-                sandbox_image=runner.config.image,
+            narration_context = format_narration_timing_prompt(
+                narration_plan,
+                use_beat_context=use_beat_timeline,
             )
-        narration_context = format_narration_timing_prompt(
-            narration_plan,
-            use_beat_context=use_beat_timeline,
-        )
-        nar_p_toks = narration_plan.prompt_tokens
-        nar_c_toks = narration_plan.completion_tokens
-        if on_event is not None:
-            on_event(
-                {
-                    "type": "narration_ready",
-                    "voice": narration_plan.voice,
-                    "beats": len(narration_plan.beats),
-                    "total_duration_sec": narration_plan.total_duration_sec,
-                }
+        elif not resume:
+            voice_hint = resolve_tts_voice(prompt, voice=tts_voice)
+            if on_event is not None:
+                on_event({"type": "narration_started", "voice": voice_hint})
+            if narration_builder is not None:
+                narration_plan = narration_builder(
+                    prompt=prompt,
+                    output_dir=output_dir,
+                    llm_client=client,
+                    model=model,
+                    voice=tts_voice,
+                )
+            else:
+                narration_plan = build_narration_plan(
+                    prompt=prompt,
+                    output_dir=output_dir,
+                    llm_client=client,
+                    model=model,
+                    voice=tts_voice,
+                    sandbox_image=runner.config.image,
+                )
+            narration_context = format_narration_timing_prompt(
+                narration_plan,
+                use_beat_context=use_beat_timeline,
             )
+            nar_p_toks = narration_plan.prompt_tokens
+            nar_c_toks = narration_plan.completion_tokens
+            if on_event is not None:
+                on_event(
+                    {
+                        "type": "narration_ready",
+                        "voice": narration_plan.voice,
+                        "beats": len(narration_plan.beats),
+                        "total_duration_sec": narration_plan.total_duration_sec,
+                    }
+                )
 
     active_tracker = ActiveStepTracker()
     graph = build_graph(
@@ -481,6 +558,7 @@ def run_pipeline(
         prechecker=prechecker,
         vlm_reviewer=vlm_reviewer,
         memory_bank=memory_bank,
+        memory_judge=memory_judge,
         enable_precheck=enable_precheck,
         enable_layout_probe=enable_layout_probe,
         enable_vlm_review=enable_vlm_review,
@@ -488,6 +566,10 @@ def run_pipeline(
         memory_top_k_pos=memory_top_k_pos,
         memory_top_k_neg=memory_top_k_neg,
         memory_min_relevance=memory_min_relevance,
+        memory_coarse_top_k_pos=memory_coarse_top_k_pos,
+        memory_coarse_top_k_neg=memory_coarse_top_k_neg,
+        memory_coarse_min_relevance=memory_coarse_min_relevance,
+        checkpointer=checkpointer,
         cancel_event=cancel_event,
         freeze_memory=freeze_memory,
         retry_policy=retry_policy,
@@ -525,6 +607,7 @@ def run_pipeline(
         "enable_memory": enable_memory,
         "retrieved_memory_context": "",
         "retrieved_memory_ids": [],
+        "memory_judge_status": "disabled",
         "memory_pos_hits": 0,
         "memory_neg_hits": 0,
         "memory_saved_pos": 0,
@@ -572,38 +655,59 @@ def run_pipeline(
                 "enable_vlm_review": enable_vlm_review,
                 "enable_memory": enable_memory,
                 "freeze_memory": freeze_memory,
+                "memory_judge_enabled": bool(enable_memory and memory_judge is not None),
+                "memory_judge_model": (
+                    memory_judge.model if (enable_memory and memory_judge is not None) else None
+                ),
                 "budget_exhausted_reason": values.get("budget_exhausted_reason", ""),
             },
             steps=[TraceStep.model_validate(s) for s in values.get("trace_steps", [])],
         )
         write_task_trajectory(output_dir, trajectory)
 
-    config = {"configurable": {"thread_id": thread_id or uuid.uuid4().hex}}
-    try:
-        if on_event is None:
-            final_state: dict[str, Any] = graph.invoke(initial_state, config=config)
+    config = {"configurable": {"thread_id": effective_thread_id}}
+    graph_input: HarnessState | None = initial_state
+    skip_graph_exec = False
+    if resume:
+        saved_snapshot = graph.get_state(config)
+        if not saved_snapshot.next:
+            final_state = dict(saved_snapshot.values)
+            skip_graph_exec = True
         else:
-            for update in graph.stream(initial_state, config=config, stream_mode="updates"):
-                if not isinstance(update, dict):
-                    continue
-                for node_name, node_out in update.items():
-                    if isinstance(node_out, dict):
-                        on_event(
-                            {
-                                "type": "node_update",
-                                "node": node_name,
-                                "attempt": node_out.get("attempt"),
-                                "status": node_out.get("status"),
-                                "precheck_passed": node_out.get("precheck_passed"),
-                                "layout_passed": node_out.get("layout_passed"),
-                                "vlm_passed": node_out.get("vlm_passed"),
-                                "last_vlm_score": node_out.get("last_vlm_score"),
-                                "memory_pos_hits": node_out.get("memory_pos_hits"),
-                                "memory_neg_hits": node_out.get("memory_neg_hits"),
-                                "last_error": str(node_out.get("last_error", "") or "")[:300],
-                            }
-                        )
-            final_state = dict(graph.get_state(config).values)
+            if "vlm_review" in saved_snapshot.next:
+                saved_vp = saved_snapshot.values.get("video_path")
+                if not saved_vp or not Path(str(saved_vp)).is_file():
+                    raise FileNotFoundError(
+                        f"Cannot resume into vlm_review: rendered video missing at {saved_vp!r}."
+                    )
+            graph_input = None
+
+    try:
+        if not skip_graph_exec:
+            if on_event is None:
+                final_state = graph.invoke(graph_input, config=config)
+            else:
+                for update in graph.stream(graph_input, config=config, stream_mode="updates"):
+                    if not isinstance(update, dict):
+                        continue
+                    for node_name, node_out in update.items():
+                        if isinstance(node_out, dict):
+                            on_event(
+                                {
+                                    "type": "node_update",
+                                    "node": node_name,
+                                    "attempt": node_out.get("attempt"),
+                                    "status": node_out.get("status"),
+                                    "precheck_passed": node_out.get("precheck_passed"),
+                                    "layout_passed": node_out.get("layout_passed"),
+                                    "vlm_passed": node_out.get("vlm_passed"),
+                                    "last_vlm_score": node_out.get("last_vlm_score"),
+                                    "memory_pos_hits": node_out.get("memory_pos_hits"),
+                                    "memory_neg_hits": node_out.get("memory_neg_hits"),
+                                    "last_error": str(node_out.get("last_error", "") or "")[:300],
+                                }
+                            )
+                final_state = dict(graph.get_state(config).values)
     except Exception:
         try:
             failed_state = dict(graph.get_state(config).values or initial_state)
@@ -620,10 +724,11 @@ def run_pipeline(
         except Exception as persist_exc:  # noqa: BLE001 - preserve the original node failure
             logger.warning("Could not write failed task trajectory: %s", persist_exc)
         finally:
-            try:
-                (output_dir / ".best_scene.mp4").unlink(missing_ok=True)
-            except OSError as cleanup_exc:
-                logger.warning("Could not clean failed task backup: %s", cleanup_exc)
+            if resolved_checkpoint_db is None:
+                try:
+                    (output_dir / ".best_scene.mp4").unlink(missing_ok=True)
+                except OSError as cleanup_exc:
+                    logger.warning("Could not clean failed task backup: %s", cleanup_exc)
         raise
 
     _restore_best_artifact(final_state, output_dir)

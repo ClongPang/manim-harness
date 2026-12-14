@@ -28,6 +28,7 @@ from manim_harness.audio.timeline import (
 )
 from manim_harness.audio.tts import NarrationPlan, build_vtt_cues, probe_media_duration
 from manim_harness.memory.episodic_memory import DualChannelMemoryBank
+from manim_harness.memory.judge import MemoryRelevanceJudge
 from manim_harness.pipeline.style_guide import (
     SceneStyleGuide,
     format_style_prompt,
@@ -491,6 +492,10 @@ def run_multi_scene(
     memory_top_k_pos: int = 2,
     memory_top_k_neg: int = 3,
     memory_min_relevance: float = 0.25,
+    memory_judge: MemoryRelevanceJudge | None = None,
+    memory_coarse_top_k_pos: int = 5,
+    memory_coarse_top_k_neg: int = 5,
+    memory_coarse_min_relevance: float = 0.05,
     on_event: Callable[[dict[str, Any]], None] | None = None,
     pipeline_fn: Callable[..., dict[str, Any]] | None = None,
     concat_fn: Callable[[list[Path], Path], Path | None] | None = None,
@@ -501,6 +506,14 @@ def run_multi_scene(
     narration_sync_config: NarrationSyncConfig | None = None,
 ) -> MultiSceneResult:
     """Plan, concurrently execute across Docker workers, and stitch a multi-scene animation."""
+    judge_kwargs = {}
+    if enable_memory and memory_judge is not None:
+        judge_kwargs = {
+            "memory_judge": memory_judge,
+            "memory_coarse_top_k_pos": memory_coarse_top_k_pos,
+            "memory_coarse_top_k_neg": memory_coarse_top_k_neg,
+            "memory_coarse_min_relevance": memory_coarse_min_relevance,
+        }
     t0 = time.monotonic()
     output_dir.mkdir(parents=True, exist_ok=True)
     client = llm_client or LiteLLMClient()
@@ -566,6 +579,7 @@ def run_multi_scene(
         try:
             if pipeline_fn is not None:
                 pipe_kwargs: dict[str, Any] = {
+                    **judge_kwargs,
                     "prompt": spec.prompt,
                     "output_dir": scene_dir,
                     "runner": runner,
@@ -608,6 +622,7 @@ def run_multi_scene(
                     memory_top_k_pos=memory_top_k_pos,
                     memory_top_k_neg=memory_top_k_neg,
                     memory_min_relevance=memory_min_relevance,
+                    **judge_kwargs,
                     on_event=_forward_event,
                     enable_narration=enable_narration,
                     tts_voice=tts_voice,

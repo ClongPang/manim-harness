@@ -41,6 +41,12 @@ class Settings(BaseSettings):
     memory_top_k_pos: int = 2
     memory_top_k_neg: int = 3
     memory_min_relevance: float = 0.25
+    memory_judge_enabled: bool = False
+    memory_judge_model: str = ""
+    memory_judge_timeout: float = 20.0
+    memory_coarse_top_k_pos: int = 5
+    memory_coarse_top_k_neg: int = 5
+    memory_coarse_min_relevance: float = 0.05
 
     embedding_model: str = "openai/text-embedding-v3"
     embedding_api_key: str = ""
@@ -102,6 +108,25 @@ class Settings(BaseSettings):
                 base_delay=1.0,
                 timeout=30.0,
             ),
+        )
+
+    def build_memory_judge(self, gateway, *, enabled: bool | None = None):
+        """Reuse gateway telemetry with an independent short chat policy."""
+        from manim_harness.agent.llm_client import LiteLLMClient
+        from manim_harness.llm import TransportRetryPolicy
+        from manim_harness.memory.judge import MemoryRelevanceJudge
+
+        if enabled is None:
+            enabled = self.memory_judge_enabled
+        if not enabled:
+            return None
+        policy = TransportRetryPolicy(
+            max_retries=1, base_delay=1.0, timeout=self.memory_judge_timeout
+        )
+        return MemoryRelevanceJudge(
+            LiteLLMClient(temperature=0.0, gateway=gateway, retry_policy=policy),
+            model=self.memory_judge_model.strip() or self.llm_model,
+            fallback_min_relevance=self.memory_min_relevance,
         )
 
     def build_stage_retry_policy(self, max_retries_override: int | None = None):

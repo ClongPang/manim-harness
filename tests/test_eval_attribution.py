@@ -584,3 +584,10 @@ def test_report_grade_falls_back_to_vlm_api_base_and_zero_min_score(
     assert captured["api_base"] == "https://vlm.example/v1"
     assert captured["min_score"] == 0
     assert captured["gateway"] is not None
+
+
+def test_failure_category_includes_token_budget_exceeded() -> None:
+    from manim_harness.eval.attribution import FailureCategory
+
+    assert FailureCategory.TOKEN_BUDGET_EXCEEDED == "token_budget_exceeded"
+    assert "token_budget_exceeded" in set(FailureCategory)
