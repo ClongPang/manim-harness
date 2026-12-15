@@ -26,11 +26,15 @@ class LiteLLMClient:
         timeout: float = 180.0,
         gateway: ModelGateway | None = None,
         retry_policy: TransportRetryPolicy | None = None,
+        api_key: str | None = None,
+        api_base: str | None = None,
     ) -> None:
         self.temperature = temperature
         self.max_api_retries = max_api_retries
         self.retry_base_delay = retry_base_delay
         self.timeout = timeout
+        self.api_key = api_key
+        self.api_base = api_base
         if gateway is None:
             default_policy = retry_policy or TransportRetryPolicy(
                 max_retries=max_api_retries,
@@ -46,6 +50,8 @@ class LiteLLMClient:
         return self.gateway.chat(
             messages,
             model,
+            api_key=self.api_key,
+            api_base=self.api_base,
             temperature=self.temperature,
             policy=self.retry_policy,
         )

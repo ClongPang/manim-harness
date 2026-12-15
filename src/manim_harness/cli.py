@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 from rich.console import Console
 from rich.table import Table
 
-from manim_harness.agent.graph import LiteLLMClient, run_pipeline
+from manim_harness.agent.graph import run_pipeline
 from manim_harness.config import load_settings
 from manim_harness.eval.judge import load_run_summary
 from manim_harness.eval.reporting import render_run_comparison_markdown, render_run_markdown
@@ -333,7 +333,7 @@ def run(
         prompt=prompt,
         output_dir=run_dir,
         runner=runner,
-        llm_client=LiteLLMClient(gateway=gateway),
+        llm_client=settings.build_llm_client(gateway),
         vlm_reviewer=vlm_reviewer,
         memory_bank=memory_bank,
         model=chosen_model,
@@ -458,7 +458,7 @@ def eval_cmd(
     runner, default_model = _make_runner(timeout=timeout, quality=quality)
     _require_docker_ready(runner)
     gateway = settings.build_model_gateway()
-    client = LiteLLMClient(gateway=gateway)
+    client = settings.build_llm_client(gateway)
     reviewer = _make_vlm_reviewer(gateway=gateway) if vlm else None
     bank = _make_memory_bank(memory_db, gateway=gateway) if memory else None
     if fresh_memory and bank is not None:

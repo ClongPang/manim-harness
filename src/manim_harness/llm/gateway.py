@@ -138,6 +138,8 @@ class ModelGateway:
         messages: list[dict[str, Any]],
         model: str,
         *,
+        api_key: str | None = None,
+        api_base: str | None = None,
         temperature: float = 0.2,
         policy: TransportRetryPolicy | None = None,
     ) -> tuple[str, int, int]:
@@ -149,6 +151,10 @@ class ModelGateway:
             "temperature": temperature,
             "timeout": eff.timeout,
         }
+        if api_key:
+            kwargs["api_key"] = api_key
+        if api_base:
+            kwargs["api_base"] = api_base
         return self._run_completion(
             operation="chat",
             model=model,

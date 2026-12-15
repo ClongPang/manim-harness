@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 
-from manim_harness.agent.graph import LiteLLMClient, LLMClient
+from manim_harness.agent.graph import LLMClient
 from manim_harness.config import load_settings
 from manim_harness.memory.episodic_memory import DualChannelMemoryBank, LiteLLMEmbedder
 from manim_harness.memory.judge import MemoryRelevanceJudge
@@ -65,7 +65,7 @@ def create_app(
             quality=settings.sandbox_quality,
         )
     )
-    resolved_llm = llm_client if llm_client is not None else LiteLLMClient(gateway=gateway)
+    resolved_llm = llm_client if llm_client is not None else settings.build_llm_client(gateway)
     resolved_vlm = (
         vlm_reviewer
         if vlm_reviewer is not None

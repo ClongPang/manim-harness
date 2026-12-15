@@ -301,3 +301,32 @@ def test_stage_retry_policy_enforces_stage_limit_and_token_fuse(tmp_path: Path) 
     trace = json.loads((tmp_path / "tok_cap" / "trace.json").read_text(encoding="utf-8"))
     assert trace["stage_failures"] == {"vlm": 1}
     assert "token_budget_exceeded" in trace["budget_exhausted_reason"]
+
+
+def test_litellm_client_forwards_optional_api_key_and_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[dict[str, object]] = []
+
+    def fake_completion(**kwargs: object) -> SimpleNamespace:
+        captured.append(dict(kwargs))
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))],
+            usage=SimpleNamespace(prompt_tokens=3, completion_tokens=1),
+        )
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+
+    gw = ModelGateway()
+    custom_client = LiteLLMClient(
+        gateway=gw,
+        api_key="k",
+        api_base="https://example.com/v1",
+    )
+    text, p_toks, c_toks = custom_client.complete([{"role": "user", "content": "hi"}], "openai/test")
+    assert (text, p_toks, c_toks) == ("ok", 3, 1)
+    assert captured[0]["api_key"] == "k"
+    assert captured[0]["api_base"] == "https://example.com/v1"
+
+    default_client = LiteLLMClient(gateway=gw)
+    default_client.complete([{"role": "user", "content": "hi"}], "deepseek/deepseek-chat")
+    assert "api_key" not in captured[1]
+    assert "api_base" not in captured[1]

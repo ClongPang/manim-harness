@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     )
 
     llm_model: str = "deepseek/deepseek-chat"
+    llm_api_key: str = ""
+    llm_api_base: str = ""
     deepseek_api_key: str = ""
     openai_api_key: str = ""
     gemini_api_key: str = ""
@@ -114,9 +116,26 @@ class Settings(BaseSettings):
             ),
         )
 
+    def build_llm_client(
+        self,
+        gateway,
+        *,
+        temperature: float = 0.2,
+        retry_policy=None,
+    ):
+        """Construct a LiteLLMClient configured with optional custom LLM key/base."""
+        from manim_harness.agent.llm_client import LiteLLMClient
+
+        return LiteLLMClient(
+            temperature=temperature,
+            gateway=gateway,
+            retry_policy=retry_policy,
+            api_key=self.llm_api_key.strip() or None,
+            api_base=self.llm_api_base.strip() or None,
+        )
+
     def build_memory_judge(self, gateway, *, enabled: bool | None = None):
         """Reuse gateway telemetry with an independent short chat policy."""
-        from manim_harness.agent.llm_client import LiteLLMClient
         from manim_harness.llm import TransportRetryPolicy
         from manim_harness.memory.judge import MemoryRelevanceJudge
 
@@ -128,7 +147,7 @@ class Settings(BaseSettings):
             max_retries=1, base_delay=1.0, timeout=self.memory_judge_timeout
         )
         return MemoryRelevanceJudge(
-            LiteLLMClient(temperature=0.0, gateway=gateway, retry_policy=policy),
+            self.build_llm_client(gateway, temperature=0.0, retry_policy=policy),
             model=self.memory_judge_model.strip() or self.llm_model,
             fallback_min_relevance=self.memory_min_relevance,
         )
@@ -149,7 +168,8 @@ class Settings(BaseSettings):
     def has_any_api_key(self) -> bool:
         """Return True if at least one LLM provider API key is configured."""
         return bool(
-            self.deepseek_api_key.strip()
+            self.llm_api_key.strip()
+            or self.deepseek_api_key.strip()
             or self.openai_api_key.strip()
             or self.gemini_api_key.strip()
         )
