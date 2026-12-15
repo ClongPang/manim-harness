@@ -34,3 +34,5 @@ media/
 
 # OS
 .DS_Store
+docs/*
+!docs/MANIM_BENCH_V1_EVAL_REPORT.md
