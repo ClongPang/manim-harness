@@ -1,108 +1,104 @@
-# manim-harness
+<h1 align="center"><img src="assets/manim-harness.gif" width="100%" alt="Manim Harness — rotating Fourier vectors trace a square wave"></h1>
 
-> **Render Pass != Visual Usability.** On 5 hard mathematical & algorithmic animation tasks, raw LLM generation (`V0`) compiles and renders 100% of scenes to `.mp4` — yet only **40%** pass unified multimodal visual review due to incomplete diagrams, colliding labels, and broken pedagogy.
+<p align="center">
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#gallery">Gallery</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="#web-studio">Web Studio</a>
+</p>
 
-`manim-harness` is a self-healing Manim animation generation agent harness built around **Docker sandbox isolation**, **10ms AST static precheck**, **deterministic geometry bounding-box probing**, **motion-aware VLM visual review**, and **relevance-gated dual-channel episodic memory ($M^+/M^-$)** orchestrated via **LangGraph**. It raises unified Visual Pass Rate on hard tasks from **40% to 80–100%** and achieves **80% Pass@1** once episodic memory is warmed.
+**Manim Harness** turns a text prompt into editable Manim Python code and an MP4. It checks for overlapping labels and clipped objects, then uses an optional vision model to check what the animation actually teaches. When a check fails, the agent revises the code and renders again.
 
----
+## A video can render perfectly and still teach the wrong thing
 
-## Architecture (V3 Self-Evolving Pipeline)
+In a self-attention demo, the first render passed every layout check. The heatmap showed **attention weights** under a label for **raw scores**. The visual reviewer caught the mismatch and scored the scene **6/10**.
 
-```text
-START
-  │
-  ▼
-[retrieve_memory]  (SQLite WAL + FAISS embeddings + FTS5 BM25 + bilingual cosine + pattern tags)
-  │
-  ▼
-[generate]         (LiteLLM + exponential backoff retry + timeout guard)
-  │
-  ▼
-[precheck]         (10ms AST check: syntax, Scene, class_members methods, ManimGL traps, LaTeX braces, 586 CE symbols)
-  ├── fail ──▶ [fix] (prior-attempt history anti-oscillation + duration feedback)
-  ▼ pass
-[docker_render + layout_probe]  (--network=none --read-only sandbox + rest-frame AABB OOB/overlap/curve probe + dynamic camera)
-  ├── crash / geometry violation / duration mismatch ──▶ [fix]
-  ▼ pass
-[vlm_review]       (4fps motion-aware settled keyframe sampling -> qwen3.8-flash review)
-  ├── visual reject ──▶ [fix]
-  ▼ pass
-[distill_memory]   (Quality-gated M+ / M- extraction & utility tracking -> SQLite + FAISS, skipped when --freeze-memory)
-  │
-  ▼
- END
+<p align="center">
+  <img src="assets/attention-repaired.gif" width="100%" alt="Repaired scene showing a raw score matrix, row-wise softmax, a separate color-coded weight matrix and weighted outputs">
+</p>
+
+**Attempt 2 · 7/10 · Passed.** The agent split the matrices, added a softmax arrow between them and gave the weights a color legend. The clip shows the corrected scene from the [five-task pilot](docs/DELIVERY_REPORT.md).
+
+## Quickstart
+
+Install Python 3.11+, [uv](https://docs.astral.sh/uv/), Docker and FFmpeg (including `ffprobe`). Start Docker, then run these commands from the repository root.
+
+```bash
+uv sync
+cp -n .env.example .env
 ```
 
----
+Set `DEEPSEEK_API_KEY` in `.env` for the default model, or change `LLM_MODEL` and set the matching provider key. To enable visual review, set `VLM_API_KEY` for the configured `VLM_MODEL` and `VLM_API_BASE`. Without that key, the harness skips visual review and still checks geometry.
 
-## Evaluation Results
+```bash
+uv run manim-harness build-sandbox
+uv run manim-harness check
+uv run manim-harness run "Animate gradient descent on f(x) = x^2 with a tangent line and clear labels"
+```
 
-All experiments below were evaluated on the 5 `hard` tasks from `benchmarks/manim_bench_mini.json` (`h01_attention_mechanism`, `h02_fourier_epicycles`, `h03_quicksort_partition`, `h04_bayes_theorem_area`, `h05_3d_saddle_surface`) using `deepseek/deepseek-flash` as the code generator and `openai/qwen3.8-flash` (Alibaba Bailian) as the unified visual judge (pass threshold: score >= 7/10).
+Find the generated code and video under `outputs/`. For Chinese narration with Edge TTS, try
 
-Baseline outputs (`V0`, `V1`) were graded offline with `manim-harness report --grade-baseline` without altering their generation pipeline.
+```bash
+uv run manim-harness run --narration "用中文动画演示梯度下降过程"
+```
 
-### 1. Multi-Variant Ablation (`V0` -> `V1` -> `V2` -> `V3 Cold`)
+## Gallery
 
-| Metric | V0 (Raw Sandbox) | V1 (+AST Precheck) | V2 (+Geometry + VLM) | V3 Cold (+Memory) | V3 vs V0 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| **Render Pass Rate** | 5/5 (100.0%) | 5/5 (100.0%) | 5/5 (100.0%) | 5/5 (100.0%) | 0.0pp |
-| **Visual Pass Rate** | **2/5 (40.0%)** | **3/5 (60.0%)** | **4/5 (80.0%)** | **5/5 (100.0%)** | **+60.0pp** |
-| **Avg VLM Score** | 6.00 | 6.60 | 7.60 | 7.40 | +1.40 |
-| **Zero-Overlap Rate** | N/A | N/A | 80.0% | 100.0% | — |
-| **Avg Attempts** | 1.00 | 1.00 | 2.20 | 1.40 | +0.40 |
-| **Layout Probe Catches** | 0 | 0 | 2 | 0 | 0 |
-| **VLM Rejections** | 0 | 0 | 5 | 2 | +2 |
-| **Total Tokens** | 71,783 | 76,290 | 171,323 | 118,459 | +46,676 |
+### One prompt, two renders
 
-### 2. Episodic Memory Evolution (`No Memory` vs `Cold Start` vs `Warm Memory`)
+> Animate Fourier series approximation of a square wave using rotating epicycles (circles and rotating vectors) tracing the waveform over time.
 
-| Metric | V2 (No Memory) | V3 Cold (`--fresh-memory`) | V3 Warm (Reused DB) |
-| --- | ---: | ---: | ---: |
-| **Pass@1 Rate** | 1/5 (20.0%) | 3/5 (60.0%) | **4/5 (80.0%)** |
-| **Visual Pass Rate** | 4/5 (80.0%) | **5/5 (100.0%)** | 4/5 (80.0%) |
-| **Avg VLM Score** | 7.60 | 7.40 | **7.80** |
-| **Avg Attempts** | 2.20 | 1.40 | **1.40** |
-| **Memory Hits / Saved** | 0 / 0 | 0 / 4 | **4 / 4** |
+| Raw LLM · 4/10 | Manim Harness · 9/10 |
+| :---: | :---: |
+| ![Rotating circles beside a static square outline](assets/v0-h02_fourier_epicycles.gif) | ![Rotating vectors trace a Fourier approximation with ripples at each jump](assets/v3-h02_fourier_epicycles.gif) |
+| The square outline is already on screen. | The trace grows as the vectors rotate. |
 
-> In the `V3 Warm` run, all **3 tasks that hit relevant episodic memory** (`h01_attention_mechanism`, `h03_quicksort_partition`, `h04_bayes_theorem_area`) passed on the **very first attempt (3/3 = 100% Pass@1)** with an average VLM score of **8.33** (`8`, `9`, `8`). Cross-domain tasks (`h02_fourier_epicycles`, `h05_3d_saddle_surface`) were cleanly gated out (`0` spurious hits). *(Note: N=5 pilot showcase; see ManiBench & ManimBench v1 protocols below for larger-scale evaluation.)*
+These are independent runs of the same prompt. The harness version passed on its first attempt.
 
-### 3. ManiBench Pilot (12-Task 3Blue1Brown-Style Benchmark, `eval_manibench`)
+### More examples
 
-Evaluated on all 12 tasks from `benchmarks/manibench_pilot.json` (`deepseek/deepseek-flash` generator, locked denominator `N=12` where infra errors count as 0, Wilson 95% CI):
+| Scaled dot-product attention | Quicksort partition |
+| :---: | :---: |
+| ![Tokens split into queries, keys and values, then combine into outputs](assets/v3-h01_attention_mechanism.gif) | ![Lomuto partition moves array elements around pivot 5](assets/v3-h03_quicksort_partition.gif) |
+| **Bayes’ theorem** | **3D saddle surface** |
+| ![Area diagrams compare two conditional probabilities](assets/v3-h04_bayes_theorem_area.gif) | ![A rotating saddle surface for z equals x squared minus y squared](assets/v3-h05_3d_saddle_surface.gif) |
 
-| Metric | V0 | V1 | V2 | V3 | V3 vs V0 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| **Render Pass** | 7/12 (58.3%) | 12/12 (100.0%) | 11/12 (91.7%) | 12/12 (100.0%) | +41.7pp |
-| **Visual Pass** | 1/12 (8.3%) | 3/12 (25.0%) | 4/12 (33.3%) | 5/12 (41.7%) | +33.3pp |
-| **Visual Pass 95% CI** | [1.5%, 35.4%] | [8.9%, 53.2%] | [13.8%, 60.9%] | [19.3%, 68.0%] | — |
-| **Avg Visual Score** | 3.17 | 5.17 | 4.67 | 4.92 | +1.75 |
-| **Infra Errors** | 5 | 0 | 0 | 0 | -5 |
-| **Precheck / Layout Catches** | 0 / 0 | 1 / 0 | 3 / 15 | 2 / 13 | +2 / +13 |
+Gallery previews play at about 1.8× speed. The saddle surface comes from the cold run. The other harness clips in this gallery come from the warm run.
 
-> **Caveat**: In this snapshot (`eval_manibench/ablation_report.md`), V0/V1 were graded by external judge `openai/qwen4-35b-a3b` while V2/V3 still retain in-loop `qwen3.8-flash` scores (V0 also hit 5 transient API infra errors). Re-run `uv run manim-harness report --out eval_manibench --benchmark benchmarks/manibench_pilot.json --grade-all` for strict single-judge alignment across all variants.
+<details>
+<summary>Inspect full-resolution frames from two tasks</summary>
 
----
-
-## Before / After Visual Showcase
-
-Real keyframes extracted directly from the `eval_outputs_hard` (`V0`) and `eval_outputs_hard_warm` (`V3 Warm`) benchmark runs:
-
-| Task | V0 Baseline (Rendered, Failed Unified VLM Review) | V3 Warm (+Geometry Probe + VLM + Memory) |
+| Task | Raw LLM | Full harness |
 | --- | --- | --- |
-| **`h01_attention_mechanism`** | ![V0 Attention](docs/assets/h01_attention_v0.png)<br>**`RENDER_ONLY` (VLM 5/10, Attempt 1)** — Stops halfway at `Scores QK^T / sqrt(d_k)` with raw ASCII caret text and missing `A · V -> Output` flow. | ![V3 Attention](docs/assets/h01_attention_v3.png)<br>**`PASS` (VLM 8/10, Attempt 1, Mem Hits=1)** — Complete end-to-end `Input tokens -> Q/K/V -> Attention weights A -> A · V -> Output = AV` layout. |
-| **`h02_fourier_epicycles`** | ![V0 Fourier](docs/assets/h02_fourier_v0.png)<br>**`RENDER_ONLY` (VLM 4/10, Attempt 1)** — Draws an ideal square outline through the axis with missing Fourier harmonics and overlapping sub-circles. | ![V3 Fourier](docs/assets/h02_fourier_v3.png)<br>**`PASS` (VLM 9/10, Attempt 1)** — Renders true Fourier partial-sum square-wave approximation (with Gibbs ringing) synced cleanly with the epicycles. |
+| Attention | [5/10 · stops at attention scores](docs/assets/h01_attention_v0.png) | [8/10 · includes the weighted output](docs/assets/h01_attention_v3.png) |
+| Fourier | [4/10 · static outline](docs/assets/h02_fourier_v0.png) | [9/10 · partial sum with ringing](docs/assets/h02_fourier_v3.png) |
 
----
+</details>
 
-## Key Engineering Decisions
+## How it works
 
-- **Two-Stage Deterministic + Multimodal Funnel**: Instead of sending every render straight to an expensive VLM, `layout_probe.py` injects a lightweight post-render wrapper inside the Docker sandbox to check rest-frame axis-aligned bounding boxes (AABB) for out-of-bounds clipping and foreground label overlaps at zero LLM cost; only geometrically clean renders invoke `qwen3.8-flash`.
-- **Motion-Aware Settled Keyframe Sampling**: Evenly spaced timestamp sampling frequently hits Manim `Transform` or fade transitions, causing VLM false-positive "ghosting/garbled text" rejections. `vlm_reviewer.py` probes 4fps `64x36` grayscale rawvideo frames and picks low-motion, non-blank settled frames within each target window.
-- **Relevance-Gated Dual-Channel Memory ($M^+/M^-$)**: Early V3 tests revealed that unconditional FTS5/similarity top-k retrieval polluted unrelated tasks (e.g., injecting gradient-descent pitfalls into graph BFS scenes, dropping Pass@1 to 0%). Enforcing stopword filtering, `min_relevance=0.25` gating (hybrid FTS5 BM25 + unigram/bigram cosine similarity), `snippet_min_relevance=0.45`, and Manim render-log stripping eliminated cross-domain pollution while lifting memory-hit tasks to 100% Pass@1.
+```mermaid
+flowchart LR
+    A[Prompt + relevant lessons] --> B[Generate code]
+    B --> C{AST check}
+    C -->|Pass| D{Docker render + layout}
+    D -->|Pass| E{Visual review}
+    E -->|Pass or disabled| F[Save video + lessons]
+    C -->|Fail| G[Repair code]
+    D -->|Fail| G
+    E -->|Fail| G
+    G -->|Retry budget left| C
+```
 
----
+- **Before rendering**, the [AST checker](src/manim_harness/precheck/ast_checker.py) catches syntax errors, missing scenes and common ManimGL mix-ups.
+- **During rendering**, Docker runs with networking disabled and a read-only root filesystem. The [layout probe](src/manim_harness/verify/layout_probe.py) flags clipped objects and overlapping labels at rest.
+- **After rendering**, the [visual reviewer](src/manim_harness/verify/vlm_reviewer.py) samples low-motion frames to avoid grading a half-finished transition. It can catch missing steps, such as an attention diagram that never shows the output.
+- **Across runs**, [episodic memory](src/manim_harness/memory/episodic_memory.py) retrieves relevant successes and failures using SQLite, FTS5 and FAISS. Relevance thresholds keep unrelated advice out of the prompt.
 
-## Module Layout
+<details>
+<summary>Explore the source tree</summary>
+
 
 ```text
 manim-harness/
@@ -120,104 +116,94 @@ manim-harness/
 ├── src/manim_harness/
 │   ├── cli.py                      # check / build-sandbox / run / eval / report / serve / memory CLI
 │   ├── config.py                   # Pydantic settings (.env, LLM + VLM + Judge + Embedding + Memory)
-│   ├── llm_retry.py                # Shared exponential backoff retry & billing fail-fast guard
+│   ├── llm/
+│   │   ├── policy.py               # L1 transport retry policies, GatewayCallContext & CallTelemetry
+│   │   └── gateway.py              # ModelGateway (per-modality retry, thread-isolated context & telemetry)
 │   ├── agent/
-│   │   ├── state.py                # LangGraph HarnessState (incl. target_duration_sec & vlm_rubric)
+│   │   ├── state.py                # LangGraph HarnessState (incl. trace_steps, narration & vlm_rubric)
 │   │   ├── prompts.py              # Manim CE v0.18+ prompts & code extractor
-│   │   └── graph.py                # V0..V3 loop, anti-oscillation fix history, duration check & freeze_memory
+│   │   ├── llm_client.py           # LLMClient protocol & LiteLLMClient backed by ModelGateway
+│   │   ├── retry_policy.py         # L2 stage-aware retry & token budget governance
+│   │   ├── nodes.py                # LangGraph node handlers & ActiveStepTracker
+│   │   ├── trajectory.py           # TaskTrajectory, TraceStep, attempt snapshots & deterministic attribution
+│   │   └── graph.py                # Self-healing LangGraph loop, best-video rollback & trajectory persistence
 │   ├── audio/
-│   │   └── tts.py                  # Edge TTS voiceover planner, timing constraints & FFmpeg muxing
+│   │   ├── tts.py                  # Edge TTS voiceover planner, timing constraints & FFmpeg muxing
+│   │   └── timeline.py             # Beat-timeline narration sync, audio stitching & WebVTT rendering
 │   ├── pipeline/
-│   │   └── multi_scene.py          # Multi-scene LLM planner, concurrent worker pool & FFmpeg stitcher
+│   │   ├── style_guide.py          # Visual Style Contract generator & VLM rubric formatter
+│   │   └── multi_scene.py          # Multi-scene planner, concurrent worker pool & fps-preserving FFmpeg stitcher
 │   ├── server/
-│   │   ├── app.py                  # FastAPI async jobs, SQLite WAL jobs.db/job_events, SSE & media endpoints
+│   │   ├── models.py               # CreateJobRequest & bounded JobRecord schemas
+│   │   ├── repository.py           # SQLite WAL persistence & lazy summary/event queries
+│   │   ├── serializers.py          # Job & SSE event payload serializers
+│   │   ├── manager.py              # Fixed worker pool, bounded LRU cache, event ring buffer & queue limit (429)
+│   │   ├── app.py                  # FastAPI async jobs, SSE replay & media endpoints
 │   │   └── static/index.html       # Single-page Web Studio preview UI
 │   ├── precheck/
 │   │   ├── manim_symbols.json      # 586 exported Manim CE 0.22.1 public symbols + class_members
-│   │   └── ast_checker.py          # 10ms syntax, Scene, class_members, ManimGL traps & LaTeX brace check
+│   │   └── ast_checker.py          # 10ms syntax, Scene, ManimGL traps, LaTeX braces & advisory method warnings
 │   ├── sandbox/
 │   │   └── docker_runner.py        # --network=none --read-only sandbox, cancel/timeout kill & probe wrapper
 │   ├── verify/
 │   │   ├── layout_probe.py         # Rest-frame AABB OOB, text-overlap, text-on-curve & dynamic camera probe
 │   │   └── vlm_reviewer.py         # Settled keyframe extraction, optional rubric & VLM review
 │   ├── memory/
-│   │   └── episodic_memory.py      # SQLite WAL + FAISS (LiteLLMEmbedder) + FTS5 BM25 + bilingual cosine
+│   │   ├── models.py               # MemoryEntry & RetrievalResult schemas
+│   │   ├── text_features.py        # Bilingual tokenization, topic/snippet relevance & log stripping
+│   │   ├── vector_index.py         # FAISS cosine vector index helper
+│   │   ├── distill.py              # LLM-based M+/M- lesson distillation
+│   │   └── episodic_memory.py      # SQLite WAL + FAISS + FTS5 BM25 dual-channel memory bank
 │   └── eval/
-│       └── runner.py               # Batch evaluator, resume/freeze-memory, external judge & Wilson 95% CI
-└── tests/                          # Unit tests + 5 live Docker sandbox tests
+│       ├── models.py               # BenchmarkTask, TaskEvalResult, EvalSummary & Judge schemas
+│       ├── metrics.py              # Locked-denominator aggregation & Wilson 95% CI
+│       ├── attribution.py          # FailureCategory taxonomy & deterministic attribution facade
+│       ├── run_meta.py             # Immutable RunMeta contract (worktree diff, memory fingerprint, --resume checks)
+│       ├── judge.py                # Offline unified VLM grading with 5-tuple protocol cache
+│       ├── reporting.py            # Single-run attribution & protocol-aligned Fixed/Regressed comparison reports
+│       └── runner.py               # Run-centric batch evaluator & --resume / --allow-code-drift support
+└── tests/                          # Unit tests + 6 live Docker sandbox tests
 ```
 
----
+</details>
 
-## Quickstart & Reproducible Evaluation
+## Benchmarks
 
-1. **Install dependencies & configure API keys**:
+On **60 held-out ManimBench v1 tasks**, frozen memory with LLM filtering helped **7 more scenes pass on the first attempt** and reduced visual rejections by **41.7%**.
 
-```bash
-uv sync
-cp .env.example .env
-# Fill in DEEPSEEK_API_KEY (or OPENAI_API_KEY / GEMINI_API_KEY)
-# Optional VLM visual review (Alibaba Bailian / DashScope):
-# VLM_MODEL=openai/qwen3.8-flash
-# VLM_API_KEY=sk-xxx
-# VLM_API_BASE=https://dashscope.aliyuncs.com/compatible-mode/v1
-```
+| Metric | Memory off | Frozen memory + LLM filter |
+| --- | ---: | ---: |
+| Pipeline Pass@1 | 37/60 (61.7%) | **44/60 (73.3%)** |
+| Visual rejections | 24 | **14** |
+| Offline visual pass | 41/60 (68.3%) | **42/60 (70.0%)** |
 
-2. **Verify environment & build sandbox**:
+[Full ManimBench v1 evaluation report (中文)](docs/MANIM_BENCH_V1_EVAL_REPORT.md)
 
-```bash
-uv run manim-harness check
-uv run manim-harness build-sandbox
-```
-
-3. **Run a single animation task**:
-
-```bash
-uv run manim-harness run "Animate gradient descent on f(x) = x^2 with a tangent line and clear labels"
-
-# With free Edge TTS voiceover synchronized to Manim run_time + self.wait durations:
-uv run manim-harness run --narration "用中文动画演示梯度下降过程"
-```
-
-4. **Reproduce 4-variant ablation & leak-free heterogeneous grading**:
-
-```bash
-# Quick 5-task hard ablation
-uv run manim-harness eval --variant all --difficulty hard --fresh-memory --out eval_outputs_hard
-uv run manim-harness report --out eval_outputs_hard --grade-all --judge-model openai/qwen4-35b-a3b
-
-# Leak-free ManimBench v1 split (40-task warmup -> frozen 60-task held-out test, see benchmarks/README.md)
-uv run manim-harness eval --benchmark benchmarks/manim_bench_v1.json --variant v3 --offset 0 --limit 40 --fresh-memory --memory-db data/emb_v1_40.db --out eval_v1_warmup
-uv run manim-harness eval --benchmark benchmarks/manim_bench_v1.json --variant all --offset 40 --limit 60 --resume --memory-db data/emb_v1_40.db --freeze-memory --out eval_v1_heldout
-uv run manim-harness report --out eval_v1_heldout --benchmark benchmarks/manim_bench_v1.json --grade-all
-```
-
----
-
-## Web Studio & Multi-Scene Concurrent Service (Week 6)
-
-Start the FastAPI + LangGraph SSE studio server for multi-scene storyboard planning, concurrent Docker rendering, FFmpeg video stitching, and live browser preview:
+## Web Studio
 
 ```bash
 uv run manim-harness serve --host 127.0.0.1 --port 8000
-# Open http://127.0.0.1:8000 in your browser
 ```
 
-Key endpoints:
+Open [localhost:8000](http://127.0.0.1:8000) to plan up to four scenes, follow the render logs and preview the stitched video. Scenes share a style guide and can render concurrently.
+
+<details>
+<summary>Studio API</summary>
+
 - `GET /` — Single-page Studio UI with live scene cards, SSE log stream, keyframe gallery, and video player
 - `GET /api/health` — Docker, sandbox image, LLM/VLM config, and M+/M- memory stats
-- `POST /api/jobs` — Submit an async single- or multi-scene job (`num_scenes: 1..4`, `max_concurrency: 1..4`, `variant: v0..v3`)
+- `POST /api/jobs` — Submit an async single- or multi-scene job (`num_scenes: 1..4`, `max_concurrency: 1..4`); the full harness is the default.
 - `GET /api/jobs/{job_id}/events` — Real-time Server-Sent Events (SSE) stream of planner, LangGraph node transitions, and completion updates
 - `GET /api/jobs/{job_id}/video` — Final stitched MP4 playback (`GET /api/jobs/{job_id}/scenes/{idx}/video` for per-scene clips)
 
----
+</details>
 
-## Running Tests
+## Tests
 
 ```bash
-# Run all unit tests (no Docker required; currently 78 passed, 5 deselected)
+# Run all unit tests (no Docker required)
 uv run pytest -m "not docker" -v
 
-# Run all 5 live Docker security, render & layout probe tests (requires Docker Desktop)
+# Run live Docker security, render & layout probe tests (requires Docker Desktop)
 uv run pytest -m docker -v
 ```
