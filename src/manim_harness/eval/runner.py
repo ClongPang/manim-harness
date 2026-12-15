@@ -74,10 +74,10 @@ def load_benchmark(
     return tasks
 
 
-def _persist_eval_summary(variant_dir: Path, summary: EvalSummary) -> None:
-    variant_dir.mkdir(parents=True, exist_ok=True)
-    (variant_dir / "summary.json").write_text(summary.model_dump_json(indent=2), encoding="utf-8")
-    (variant_dir / "report.md").write_text(
+def _persist_eval_summary(run_dir: Path, summary: EvalSummary) -> None:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "summary.json").write_text(summary.model_dump_json(indent=2), encoding="utf-8")
+    (run_dir / "report.md").write_text(
         render_run_markdown(summary) if summary.run_id else render_single_variant_markdown(summary),
         encoding="utf-8",
     )
@@ -362,14 +362,14 @@ def run_benchmark(
         run_id=run_id,
     )
     code_identity = meta.code_identities[0]
-    variant_dir, meta = prepare_run_dir(
+    run_dir, meta = prepare_run_dir(
         output_dir, meta, resume=resume, allow_code_drift=allow_code_drift
     )
 
     cached_by_id: dict[str, TaskEvalResult] = {}
     previous_errors: dict[str, TaskEvalResult] = {}
     previous_gateway_stats: dict[str, Any] = {}
-    summary_path = variant_dir / "summary.json"
+    summary_path = run_dir / "summary.json"
     if resume and summary_path.exists():
         prev = EvalSummary.model_validate_json(summary_path.read_text(encoding="utf-8"))
         cached_by_id = {r.task_id: r for r in prev.results if r.status != "error"}
@@ -412,11 +412,11 @@ def run_benchmark(
         if task.id in cached_by_id:
             results.append(cached_by_id[task.id])
             continue
-        task_dir = variant_dir / task.id
+        task_dir = run_dir / task.id
         previous = previous_errors.get(task.id)
         had_prior_artifacts = resume and task_dir.exists()
         archived_trajectory = (
-            _archive_failed_task(variant_dir, task.id) if had_prior_artifacts else None
+            _archive_failed_task(run_dir, task.id) if had_prior_artifacts else None
         )
         if previous:
             previous.trajectory_path = archived_trajectory
@@ -462,7 +462,7 @@ def run_benchmark(
                 )
         except Exception as exc:  # noqa: BLE001
             result = _error_task_result(task, exc, enable_vlm_review=enable_vlm_review)
-            _attach_trajectory(result, task_dir, variant_dir, code_identity)
+            _attach_trajectory(result, task_dir, run_dir, code_identity)
             if previous:
                 _merge_previous_result(result, previous)
             elif had_prior_artifacts:
@@ -470,11 +470,11 @@ def run_benchmark(
                 if archived_trajectory:
                     result.previous_trajectory_paths.append(archived_trajectory)
             results.append(result)
-            _persist_eval_summary(variant_dir, _summarize(results))
+            _persist_eval_summary(run_dir, _summarize(results))
             continue
 
         result = _state_to_task_result(task, state)
-        _attach_trajectory(result, task_dir, variant_dir, code_identity)
+        _attach_trajectory(result, task_dir, run_dir, code_identity)
         if previous:
             _merge_previous_result(result, previous)
         elif had_prior_artifacts:
@@ -482,10 +482,10 @@ def run_benchmark(
             if archived_trajectory:
                 result.previous_trajectory_paths.append(archived_trajectory)
         results.append(result)
-        _persist_eval_summary(variant_dir, _summarize(results))
+        _persist_eval_summary(run_dir, _summarize(results))
 
     summary = _summarize(results)
-    _persist_eval_summary(variant_dir, summary)
+    _persist_eval_summary(run_dir, summary)
     return summary
 
 

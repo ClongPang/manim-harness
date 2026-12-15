@@ -87,7 +87,7 @@ class TaskEvalResult(BaseModel):
 
 
 class EvalSummary(BaseModel):
-    """Aggregated benchmark summary metrics for one harness variant."""
+    """Aggregated benchmark summary metrics for one evaluation run."""
 
     variant: str | None = None
     model: str
